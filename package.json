@@ -29,6 +29,6 @@
     "@modelcontextprotocol/sdk": "^1.25.1",
     "@types/node": "^24.0.0",
     "markdownlint-cli2": "^0.25.0",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   }
 }
