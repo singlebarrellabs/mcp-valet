@@ -29,18 +29,20 @@ network listener.
 ## Build and test
 
 Requires Node.js 22 or newer. Runtime has no dependencies; dev dependencies are
-TypeScript, `@types/node`, and the official MCP TypeScript SDK for
-interoperability fixtures.
+TypeScript, `@types/node`, Biome, markdownlint-cli2, and the official MCP
+TypeScript SDK for interoperability fixtures.
 
 ```sh
 npm ci
 npm run build
 npm test
+npm run lint
 node --check dist/*.js
 ```
 
-CI runs on Node 22 with `contents: read` and runs `npm ci`, `npm run build`, and
-`npm test` (see `.github/workflows/ci.yml`).
+CI runs on Node 22 with `contents: read` and runs `npm ci`, `npm run typecheck`,
+`npm run lint`, `npm test`, `npm run build`, and `node dist/cli.js --version`
+(see `.github/workflows/ci.yml`).
 
 ## Config
 
@@ -79,23 +81,29 @@ Top-level object contains only `servers`. Unknown fields are rejected with
 string-aware scanner. Server names must match `^[A-Za-z0-9][A-Za-z0-9_-]*$` and
 must not contain `__`.
 
-| Field | Applies | Default | Valid values / behavior |
-|---|---|---|---|
-| `enabled` | both | `true` | boolean; `false` skips listing and rejects calls with `MCP_DISABLED` |
-| `type` | both | inferred | `"local"` with `command` or `"remote"` with `url`; mismatch or ambiguity is `MCP_CONFIG` |
-| `command` | local | required | non-empty string array; commands resolving to `mcp-valet shim` are rejected |
-| `cwd` | local | canonical-config directory | string path; relative paths resolve against the canonical config directory |
-| `env` | local | `{}` | string map; `environment` accepted as an alias only when `env` is absent; both present is `MCP_CONFIG` |
-| `url` | remote | required | absolute `http://` or `https://` URL |
-| `headers` | remote | `{}` | string map |
-| `transport` | remote | `"http"` | only `"http"` in this change; `"sse"` parses but fails at runtime with `MCP_TRANSPORT` |
-| `idleTimeoutMs` | both | `300000` | integer >= 0; `0` disables idle stop |
-| `timeoutMs` | both | `300000` | integer >= 0; `0` disables execution timeout; covers only the MCP request, not queue or init wait |
-| `initTimeoutMs` | both | `60000` | integer >= 1; watchdog for one shared initialization attempt |
-| `maxConcurrent` | both | `1` | integer >= 1 |
-| `maxQueued` | both | `16` | integer >= 0 |
-| `parkAfterFailures` | both | `3` | integer >= 0; `0` disables parking |
-| `parkedRetryMs` | both | `300000` | integer >= 0 |
+- `enabled` (default `true`): applies to both types; boolean; `false` skips listing
+  and rejects calls with `MCP_DISABLED`.
+- `type` (default inferred): both; `"local"` with `command` or `"remote"` with
+  `url`; mismatch or ambiguity is `MCP_CONFIG`.
+- `command`: local, required; non-empty string array; commands resolving to
+  `mcp-valet shim` are rejected.
+- `cwd`: local, default canonical-config directory; string path; relative paths
+  resolve against the canonical config directory.
+- `env`: local, default `{}`; string map; `environment` accepted as an alias only
+  when `env` is absent; both present is `MCP_CONFIG`.
+- `url`: remote, required; absolute `http://` or `https://` URL.
+- `headers`: remote, default `{}`; string map.
+- `transport`: remote, default `"http"`; only `"http"` in this change; `"sse"`
+  parses but fails at runtime with `MCP_TRANSPORT`.
+- `idleTimeoutMs`: both, default `300000`; integer >= 0; `0` disables idle stop.
+- `timeoutMs`: both, default `300000`; integer >= 0; `0` disables execution
+  timeout; covers only the MCP request, not queue or init wait.
+- `initTimeoutMs`: both, default `60000`; integer >= 1; watchdog for one shared
+  initialization attempt.
+- `maxConcurrent`: both, default `1`; integer >= 1.
+- `maxQueued`: both, default `16`; integer >= 0.
+- `parkAfterFailures`: both, default `3`; integer >= 0; `0` disables parking.
+- `parkedRetryMs`: both, default `300000`; integer >= 0.
 
 ### Environment expansion and redaction
 
@@ -115,7 +123,7 @@ values.
 
 The cache key is SHA-256 of `JSON.stringify` of a normalized server object:
 `type`, `command`, `cwd`, sorted `env` entries, `url`, sorted `headers`
-entries, `transport`, then common options in table order (`enabled`,
+entries, `transport`, then common options (`enabled`,
 `idleTimeoutMs`, `timeoutMs`, `initTimeoutMs`, `maxConcurrent`, `maxQueued`,
 `parkAfterFailures`, `parkedRetryMs`). Defaults are materialized and
 placeholders stay unexpanded. Reordering object keys does not change the hash;
@@ -144,17 +152,21 @@ written atomically (`0600` temp file plus rename) under `0700` directories.
 Run `mcp-valet --help` for the command list. Human-readable output is default;
 `--json` is supported by `status`, `doctor`, `adopt`, and `sync`.
 
-| Command | Behavior |
-|---|---|
-| `mcp-valet daemon` | Run the daemon in the foreground |
-| `mcp-valet shim [server]` | Run a stdio MCP shim (gateway or scoped to one server) |
-| `mcp-valet status [--json]` | Daemon PID/socket/protocol/version, per-server cache/runtime/failure/park state, gateway issues |
-| `mcp-valet doctor [--json]` | Config, permission, socket, protocol, cache-hash, stale runtime, journal, onboarding-lock, symlink/hardlink, and backup checks |
-| `mcp-valet refresh [server]` | Invalidate one or all catalog entries |
-| `mcp-valet stop [server]` | Stop matching runtime entries without deleting config |
-| `mcp-valet shutdown` | Stop all entries and shut down the daemon |
-| `mcp-valet adopt --client <name> [--dry-run] [--json]` | Adopt existing client MCP entries; clients: `opencode`, `claude-code`, `cursor`, `vscode` |
-| `mcp-valet sync [--dry-run] [--json]` | Import newly added non-stub client entries and report conflicts |
+- `mcp-valet daemon`: run the daemon in the foreground.
+- `mcp-valet shim [server]`: run a stdio MCP shim (gateway or scoped to one
+  server).
+- `mcp-valet status [--json]`: daemon PID/socket/protocol/version, per-server
+  cache/runtime/failure/park state, gateway issues.
+- `mcp-valet doctor [--json]`: config, permission, socket, protocol, cache-hash,
+  stale runtime, journal, onboarding-lock, symlink/hardlink, and backup checks.
+- `mcp-valet refresh [server]`: invalidate one or all catalog entries.
+- `mcp-valet stop [server]`: stop matching runtime entries without deleting
+  config.
+- `mcp-valet shutdown`: stop all entries and shut down the daemon.
+- `mcp-valet adopt --client <name> [--dry-run] [--json]`: adopt existing client
+  MCP entries; clients: `opencode`, `claude-code`, `cursor`, `vscode`.
+- `mcp-valet sync [--dry-run] [--json]`: import newly added non-stub client
+  entries and report conflicts.
 
 Status fields include `daemon.{pid,socket,protocol,version,config,stateDir,catalog}`,
 per-server `{enabled,type,cachedTools,catalogFresh,loaded,initialized,inFlight,lastError,failures,parkedUntil}`,
@@ -170,17 +182,17 @@ requests a supported version, `initialize` returns it; otherwise the shim
 returns `2025-11-25`. Scoped shims report `serverInfo.name` as
 `mcp-valet:<server>`; gateway shims report `mcp-valet`.
 
-| Client method | Behavior |
-|---|---|
-| `initialize` | Local response with `capabilities:{tools:{listChanged:true}}`; starts no daemon or upstream |
-| `ping` | Local empty result `{}` |
-| `notifications/*` | Accepted and ignored; no response |
-| `tools/list` | Forwarded to daemon; `{tools}` returned |
-| `tools/call` | Forwarded to daemon; upstream result returned unchanged, including `isError: true` |
-| Other requests | JSON-RPC `-32601` without starting an upstream |
-| Malformed JSON | `-32700` |
-| Invalid request object | `-32600` |
-| `tools/call` without `name` | `-32602` |
+- `initialize`: local response with `capabilities:{tools:{listChanged:true}}`;
+  starts no daemon or upstream.
+- `ping`: local empty result `{}`.
+- `notifications/*`: accepted and ignored; no response.
+- `tools/list`: forwarded to daemon; `{tools}` returned.
+- `tools/call`: forwarded to daemon; upstream result returned unchanged,
+  including `isError: true`.
+- Other requests: JSON-RPC `-32601` without starting an upstream.
+- Malformed JSON: `-32700`.
+- Invalid request object: `-32600`.
+- `tools/call` without `name`: `-32602`.
 
 Daemon errors map to JSON-RPC error code `-32000`, with the daemon error code in
 `error.data.code`. Upstream tool results with `isError: true` are normal
@@ -223,16 +235,23 @@ an upstream is forwarded to connected gateway shims and matching scoped shims.
 
 ### Error taxonomy
 
-| Daemon code | Condition | Counts toward park |
-|---|---|---|
-| `MCP_CONFIG` | invalid config, missing env var, bad server name | no |
-| `MCP_BAD_REQUEST`, `MCP_UNKNOWN_SERVER`, `MCP_UNKNOWN_TOOL`, `MCP_DISABLED` | invalid operation or unknown/disabled target | no |
-| `MCP_BUSY` | `maxQueued` full while acquiring a slot | no |
-| `MCP_PARKED` | server parked before deadline | no |
-| `MCP_TIMEOUT` | running call exceeded `timeoutMs`, or init watchdog expired | yes once per init attempt when a call depended on it; yes for running call |
-| `MCP_TRANSPORT` | spawn/initialize/HTTP/protocol/session error, upstream JSON-RPC error, retired other call | yes once per init attempt when a call depended on it; yes for running call; no for cold list |
-| `MCP_DAEMON_UNAVAILABLE`, `MCP_DAEMON_INCOMPATIBLE`, `MCP_DAEMON_UNRESPONSIVE` | daemon launch/version/lock failure | no |
-| `MCP_INTERNAL` | unexpected daemon bug | no |
+- `MCP_CONFIG`: invalid config, missing env var, bad server name; does not count
+  toward park.
+- `MCP_BAD_REQUEST`, `MCP_UNKNOWN_SERVER`, `MCP_UNKNOWN_TOOL`, `MCP_DISABLED`:
+  invalid operation or unknown/disabled target; do not count toward park.
+- `MCP_BUSY`: `maxQueued` full while acquiring a slot; does not count toward
+  park.
+- `MCP_PARKED`: server parked before deadline; does not count toward park.
+- `MCP_TIMEOUT`: running call exceeded `timeoutMs`, or init watchdog expired;
+  counts once per init attempt when a call depended on it, and for a running
+  call.
+- `MCP_TRANSPORT`: spawn/initialize/HTTP/protocol/session error, upstream
+  JSON-RPC error, retired other call; counts once per init attempt when a call
+  depended on it, counts for a running call, and does not count for cold list.
+- `MCP_DAEMON_UNAVAILABLE`, `MCP_DAEMON_INCOMPATIBLE`,
+  `MCP_DAEMON_UNRESPONSIVE`: daemon launch/version/lock failure; do not count
+  toward park.
+- `MCP_INTERNAL`: unexpected daemon bug; does not count toward park.
 
 ## Daemon control and security
 
@@ -272,12 +291,21 @@ closed if private modes cannot be established.
 Adapters perform file reads only; scanning/dry-run/planning/status/doctor never
 spawn, connect to, or fetch discovered upstreams.
 
-| Client | Files | Top-level key | Entry mapping |
-|---|---|---|---|
-| OpenCode (`opencode`) | project `opencode.json`/`.jsonc`; `~/.config/opencode/opencode.json`/`.jsonc`; `OPENCODE_CONFIG` if set | `mcp` | local `command` array or string+`args`, `environment`/`env`, `cwd`, `enabled`; remote `url`, `headers` |
-| Claude Code (`claude-code`) | project `.mcp.json`; home `~/.claude.json` | `mcpServers` | `command` string + `args` array, `env`, `cwd`; remote `url`, `headers` |
-| Cursor (`cursor`) | project `.cursor/mcp.json`; home `~/.cursor/mcp.json` | `mcpServers` | `command` + `args`, `env`, `cwd`; remote `url`, `headers` |
-| VS Code / GitHub Copilot (`vscode`) | project `.vscode/mcp.json` | `servers` | `type:"stdio"` `command`+`args`, `env`, `cwd`; `type:"http"` `url`, `headers`; `sse` unsupported and unchanged |
+- OpenCode (`opencode`): top-level `mcp`; files are project
+  `opencode.json`/`.jsonc`, `~/.config/opencode/opencode.json`/`.jsonc`, and
+  `OPENCODE_CONFIG` if set; entry mapping accepts local `command` array or
+  string+`args`, `environment`/`env`, `cwd`, `enabled`, and remote `url`,
+  `headers`.
+- Claude Code (`claude-code`): top-level `mcpServers`; files are project
+  `.mcp.json` and home `~/.claude.json`; entry mapping accepts `command` string
+  plus `args` array, `env`, `cwd`, and remote `url`, `headers`.
+- Cursor (`cursor`): top-level `mcpServers`; files are project
+  `.cursor/mcp.json` and home `~/.cursor/mcp.json`; entry mapping accepts
+  `command` plus `args`, `env`, `cwd`, and remote `url`, `headers`.
+- VS Code / GitHub Copilot (`vscode`): top-level `servers`; file is project
+  `.vscode/mcp.json`; entry mapping accepts `type:"stdio"` `command`+`args`,
+  `env`, `cwd`, and `type:"http"` `url`, `headers`; `sse` is unsupported and
+  unchanged.
 
 - Entry keys failing canonical server-name validation are reported as invalid
   and left unchanged without aborting valid entries in the same file.
@@ -332,12 +360,19 @@ config does not prevent the daemon from starting the server.
 
 Recorded smoke test output (`test/smoke.test.mjs`):
 
-| Client | Version in smoke environment | Check result |
-|---|---|---|
-| OpenCode | `opencode v2.5.1` | Adopted scoped shim config loaded by `opencode --standalone debug config`; scoped shim `initialize`/`tools/list`/`tools/call` verified directly. `opencode --standalone mcp list` in the isolated environment returned `No MCP servers configured`, so OpenCode session-startup behavior remains an unverified client limitation in this environment. |
-| Claude Code | not installed | Adapter path/key fixture tests only; session-startup behavior remains an assumption. |
-| Cursor | not installed | Adapter path/key fixture tests only; session-startup behavior remains an assumption. |
-| VS Code / GitHub Copilot | `code 1.151.1` | Adapter path/key fixture tests only; session-startup behavior remains an assumption until a real client smoke test runs. |
+- OpenCode, `opencode v2.5.1`: adopted scoped shim config loaded by
+  `opencode --standalone debug config`; scoped shim
+  `initialize`/`tools/list`/`tools/call` verified directly.
+  `opencode --standalone mcp list` in the isolated environment returned
+  `No MCP servers configured`, so OpenCode session-startup behavior remains an
+  unverified client limitation in this environment.
+- Claude Code, not installed: adapter path/key fixture tests only;
+  session-startup behavior remains an assumption.
+- Cursor, not installed: adapter path/key fixture tests only; session-startup
+  behavior remains an assumption.
+- VS Code / GitHub Copilot, `code 1.151.1`: adapter path/key fixture tests only;
+  session-startup behavior remains an assumption until a real client smoke test
+  runs.
 
 First-wave adapter paths and config keys are locked by fixture tests. Unavailable
 or inconclusive client checks are recorded as limitations rather than treated

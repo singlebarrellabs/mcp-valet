@@ -1,71 +1,71 @@
 export const stripJsonc = (text: string): string => {
-  let withoutComments = ""
-  let inString = false
+  let withoutComments = "";
+  let inString = false;
   for (let i = 0; i < text.length; i += 1) {
-    const char = text[i]
-    const next = text[i + 1]
+    const char = text[i];
+    const next = text[i + 1];
     if (inString) {
-      withoutComments += char
+      withoutComments += char;
       if (char === "\\") {
-        withoutComments += text[i + 1] ?? ""
-        i += 1
+        withoutComments += text[i + 1] ?? "";
+        i += 1;
       } else if (char === '"') {
-        inString = false
+        inString = false;
       }
-      continue
+      continue;
     }
     if (char === '"') {
-      inString = true
-      withoutComments += char
-      continue
+      inString = true;
+      withoutComments += char;
+      continue;
     }
     if (char === "/" && next === "/") {
-      i += 2
-      while (i < text.length && text[i] !== "\n") i += 1
-      if (i < text.length) withoutComments += "\n"
-      continue
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i += 1;
+      if (i < text.length) withoutComments += "\n";
+      continue;
     }
     if (char === "/" && next === "*") {
-      i += 2
-      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1
-      i += 1
-      continue
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+      i += 1;
+      continue;
     }
-    withoutComments += char
+    withoutComments += char;
   }
-  let clean = ""
-  inString = false
+  let clean = "";
+  inString = false;
   for (let i = 0; i < withoutComments.length; i += 1) {
-    const char = withoutComments[i]
+    const char = withoutComments[i];
     if (inString) {
-      clean += char
+      clean += char;
       if (char === "\\") {
-        clean += withoutComments[i + 1] ?? ""
-        i += 1
+        clean += withoutComments[i + 1] ?? "";
+        i += 1;
       } else if (char === '"') {
-        inString = false
+        inString = false;
       }
-      continue
+      continue;
     }
     if (char === '"') {
-      inString = true
-      clean += char
-      continue
+      inString = true;
+      clean += char;
+      continue;
     }
     if (char === ",") {
-      let j = i + 1
-      while (j < withoutComments.length && /\s/.test(withoutComments[j])) j += 1
-      if (withoutComments[j] === "}" || withoutComments[j] === "]") continue
+      let j = i + 1;
+      while (j < withoutComments.length && /\s/.test(withoutComments[j])) j += 1;
+      if (withoutComments[j] === "}" || withoutComments[j] === "]") continue;
     }
-    clean += char
+    clean += char;
   }
-  return clean
-}
+  return clean;
+};
 
 export const parseJsonc = (text: string, label = "JSONC"): unknown => {
   try {
-    return JSON.parse(stripJsonc(text))
+    return JSON.parse(stripJsonc(text));
   } catch (error) {
-    throw new Error(`invalid ${label}: ${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(`invalid ${label}: ${error instanceof Error ? error.message : String(error)}`);
   }
-}
+};

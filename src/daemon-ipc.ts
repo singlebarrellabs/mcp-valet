@@ -1,182 +1,192 @@
-import net from "node:net"
-import { socketPath } from "./paths.ts"
+import net from "node:net";
+import { socketPath } from "./paths.ts";
 
 export type DaemonRequest = {
-  id: number
-  op: string
-  server?: string
-  tool?: string
-  arguments?: unknown
-  params?: Record<string, unknown>
-}
+  id: number;
+  op: string;
+  server?: string;
+  tool?: string;
+  arguments?: unknown;
+  params?: Record<string, unknown>;
+};
 
-export type DaemonErrorPayload = { message: string; code?: string; data?: unknown }
+export type DaemonErrorPayload = { message: string; code?: string; data?: unknown };
 
 export type DaemonResponse =
-  | { id: number; result: unknown }
-  | { id: number; error: DaemonErrorPayload }
+  { id: number; result: unknown } | { id: number; error: DaemonErrorPayload };
 
 export type DaemonNotification = {
-  type: "notification"
-  method: string
-  server?: string
-}
+  type: "notification";
+  method: string;
+  server?: string;
+};
 
 export class DaemonClient {
-  private socket: net.Socket | null = null
-  private buffer = ""
-  private nextId = 1
+  private socket: net.Socket | null = null;
+  private buffer = "";
+  private nextId = 1;
   private readonly pending = new Map<
     number,
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
-  >()
-  private readonly notifications = new Set<(message: DaemonNotification) => void>()
-  private closed = false
-  private host: string
+  >();
+  private readonly notifications = new Set<(message: DaemonNotification) => void>();
+  private closed = false;
+  private host: string;
 
   constructor(target = socketPath()) {
-    this.host = target
+    this.host = target;
   }
 
   onNotification(handler: (message: DaemonNotification) => void): () => void {
-    this.notifications.add(handler)
-    return () => this.notifications.delete(handler)
+    this.notifications.add(handler);
+    return () => this.notifications.delete(handler);
   }
 
   private failPending(error: Error): void {
-    for (const waiter of this.pending.values()) waiter.reject(error)
-    this.pending.clear()
+    for (const waiter of this.pending.values()) waiter.reject(error);
+    this.pending.clear();
   }
 
   private daemonError(message: string): Error & { code: string } {
-    const error = new Error(message) as Error & { code: string }
-    error.code = "MCP_DAEMON_UNAVAILABLE"
-    return error
+    const error = new Error(message) as Error & { code: string };
+    error.code = "MCP_DAEMON_UNAVAILABLE";
+    return error;
   }
 
   get connected(): boolean {
-    return this.socket !== null && !this.closed && this.socket.readyState === "open"
+    return this.socket !== null && !this.closed && this.socket.readyState === "open";
   }
 
   connect(): Promise<void> {
-    if (this.socket && this.socket.readyState === "open") return Promise.resolve()
+    if (this.socket && this.socket.readyState === "open") return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const socket = net.createConnection(this.host)
-      socket.setEncoding("utf8")
-      this.socket = socket
-      this.buffer = ""
-      let connected = false
-      socket.on("data", (chunk: string) => this.onData(chunk))
+      const socket = net.createConnection(this.host);
+      socket.setEncoding("utf8");
+      this.socket = socket;
+      this.buffer = "";
+      let connected = false;
+      socket.on("data", (chunk: string) => this.onData(chunk));
       socket.once("connect", () => {
-        connected = true
-        resolve()
-      })
+        connected = true;
+        resolve();
+      });
       socket.on("error", (error: Error) => {
-        if (this.socket === socket) this.socket = null
-        const wrapped = this.daemonError(error.message)
-        if (!connected) reject(wrapped)
-        else this.failPending(wrapped)
-      })
+        if (this.socket === socket) this.socket = null;
+        const wrapped = this.daemonError(error.message);
+        if (!connected) reject(wrapped);
+        else this.failPending(wrapped);
+      });
       socket.on("close", () => {
-        if (this.socket === socket) this.socket = null
-        if (!this.closed) this.failPending(this.daemonError("valet daemon disconnected"))
-      })
-    })
+        if (this.socket === socket) this.socket = null;
+        if (!this.closed) this.failPending(this.daemonError("valet daemon disconnected"));
+      });
+    });
   }
 
   private onData(chunk: string): void {
-    this.buffer += chunk
-    let cut: number
-    while ((cut = this.buffer.indexOf("\n")) >= 0) {
-      const line = this.buffer.slice(0, cut).trim()
-      this.buffer = this.buffer.slice(cut + 1)
-      if (!line) continue
-      let message: any
+    this.buffer += chunk;
+    for (;;) {
+      const cut = this.buffer.indexOf("\n");
+      if (cut < 0) break;
+      const line = this.buffer.slice(0, cut).trim();
+      this.buffer = this.buffer.slice(cut + 1);
+      if (!line) continue;
+      let message: {
+        type?: string;
+        id?: number;
+        error?: { message?: unknown; code?: string; data?: unknown };
+        result?: unknown;
+      } | null;
       try {
-        message = JSON.parse(line)
+        message = JSON.parse(line);
       } catch {
-        continue
+        continue;
       }
       if (message?.type === "notification") {
-        for (const handler of this.notifications) handler(message as DaemonNotification)
-        continue
+        for (const handler of this.notifications) handler(message as DaemonNotification);
+        continue;
       }
-      const waiter = this.pending.get(Number(message?.id))
-      if (!waiter) continue
-      this.pending.delete(Number(message.id))
+      const waiter = this.pending.get(Number(message?.id));
+      if (!waiter || !message) continue;
+      this.pending.delete(Number(message.id));
       if (message.error) {
         const error = new Error(String(message.error.message ?? "daemon error")) as Error & {
-          code?: string
-          data?: unknown
-        }
-        if (message.error.code) error.code = message.error.code
-        error.data = message.error.data
-        waiter.reject(error)
+          code?: string;
+          data?: unknown;
+        };
+        if (message.error.code) error.code = message.error.code;
+        error.data = message.error.data;
+        waiter.reject(error);
       } else {
-        waiter.resolve(message.result)
+        waiter.resolve(message.result);
       }
     }
   }
 
   async request(op: string, payload: Omit<DaemonRequest, "id" | "op"> = {}): Promise<unknown> {
-    if (this.closed) throw this.daemonError("valet client closed")
-    await this.connect()
+    if (this.closed) throw this.daemonError("valet client closed");
+    await this.connect();
     return new Promise((resolve, reject) => {
-      const socket = this.socket
+      const socket = this.socket;
       if (!socket) {
-        reject(this.daemonError("valet daemon not connected"))
-        return
+        reject(this.daemonError("valet daemon not connected"));
+        return;
       }
-      const id = this.nextId++
-      this.pending.set(id, { resolve, reject })
+      const id = this.nextId++;
+      this.pending.set(id, { resolve, reject });
       try {
-        socket.write(JSON.stringify({ id, op, ...payload }) + "\n")
+        socket.write(JSON.stringify({ id, op, ...payload }) + "\n");
       } catch (error) {
-        this.pending.delete(id)
-        reject(error as Error)
+        this.pending.delete(id);
+        reject(error as Error);
       }
-    })
+    });
   }
 
   close(): void {
-    this.closed = true
-    this.socket?.end()
-    this.socket = null
+    this.closed = true;
+    this.socket?.end();
+    this.socket = null;
   }
 }
+
+export type RawDaemonResponse = {
+  result?: { ok?: boolean; [key: string]: unknown };
+  error?: { message?: string; code?: string; data?: unknown };
+};
 
 export const sendRawDaemonRequest = (
   target: string,
   request: Record<string, unknown>,
   timeoutMs = 2000,
-): Promise<any> =>
+): Promise<RawDaemonResponse> =>
   new Promise((resolve, reject) => {
-    const socket = net.createConnection(target)
-    socket.setEncoding("utf8")
-    let buffer = ""
+    const socket = net.createConnection(target);
+    socket.setEncoding("utf8");
+    let buffer = "";
     const timer = setTimeout(() => {
-      socket.destroy()
-      reject(new Error("daemon request timed out"))
-    }, timeoutMs)
-    timer.unref?.()
+      socket.destroy();
+      reject(new Error("daemon request timed out"));
+    }, timeoutMs);
+    timer.unref?.();
     socket.on("connect", () => {
-      socket.write(JSON.stringify(request) + "\n")
-    })
+      socket.write(JSON.stringify(request) + "\n");
+    });
     socket.on("data", (chunk: string) => {
-      buffer += chunk
-      const index = buffer.indexOf("\n")
-      if (index < 0) return
-      clearTimeout(timer)
-      const line = buffer.slice(0, index).trim()
-      socket.end()
+      buffer += chunk;
+      const index = buffer.indexOf("\n");
+      if (index < 0) return;
+      clearTimeout(timer);
+      const line = buffer.slice(0, index).trim();
+      socket.end();
       try {
-        resolve(JSON.parse(line))
+        resolve(JSON.parse(line) as RawDaemonResponse);
       } catch (error) {
-        reject(error as Error)
+        reject(error as Error);
       }
-    })
+    });
     socket.on("error", (error) => {
-      clearTimeout(timer)
-      reject(error)
-    })
-  })
+      clearTimeout(timer);
+      reject(error);
+    });
+  });

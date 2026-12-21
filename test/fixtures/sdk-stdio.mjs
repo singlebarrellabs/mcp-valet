@@ -1,10 +1,10 @@
-import { Server } from "@modelcontextprotocol/sdk/server/index.js"
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
   CallToolRequestSchema,
   CreateMessageRequestSchema,
   ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js"
+} from "@modelcontextprotocol/sdk/types.js";
 
 const tools = [
   {
@@ -31,28 +31,28 @@ const tools = [
     description: "Send a server-initiated sampling request",
     inputSchema: { type: "object", properties: {}, additionalProperties: true },
   },
-]
+];
 
 const server = new Server(
   { name: "sdk-stdio", version: "1.0.0" },
   { capabilities: { tools: { listChanged: true } } },
-)
+);
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const tool = request.params.name
-  const args = request.params.arguments ?? {}
+  const tool = request.params.name;
+  const args = request.params.arguments ?? {};
   if (tool === "sdk_echo") {
     return {
       content: [{ type: "text", text: typeof args.text === "string" ? args.text : "" }],
-    }
+    };
   }
   if (tool === "sdk_isError") {
-    return { content: [{ type: "text", text: "sdk tool error result" }], isError: true }
+    return { content: [{ type: "text", text: "sdk tool error result" }], isError: true };
   }
   if (tool === "sdk_error") {
-    throw new Error("sdk handler exploded")
+    throw new Error("sdk handler exploded");
   }
   if (tool === "sdk_server_request") {
     try {
@@ -66,8 +66,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         },
         CreateMessageRequestSchema,
         { timeout: 2000 },
-      )
-      return { content: [{ type: "text", text: "unexpected success" }] }
+      );
+      return { content: [{ type: "text", text: "unexpected success" }] };
     } catch (error) {
       return {
         content: [
@@ -76,12 +76,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             text: `request failed code=${String(error?.code)} message=${String(error?.message)}`,
           },
         ],
-      }
+      };
     }
   }
-  return { content: [{ type: "text", text: `unknown: ${String(tool)}` }], isError: true }
-})
+  return { content: [{ type: "text", text: `unknown: ${String(tool)}` }], isError: true };
+});
 
-const transport = new StdioServerTransport()
-await server.connect(transport)
-setInterval(() => {}, 1000)
+const transport = new StdioServerTransport();
+await server.connect(transport);
+setInterval(() => {}, 1000);

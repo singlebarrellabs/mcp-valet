@@ -1,13 +1,13 @@
-import crypto from "node:crypto"
-import fs from "node:fs"
-import http from "node:http"
-import { Server } from "@modelcontextprotocol/sdk/server/index.js"
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js"
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   CallToolRequestSchema,
   CreateMessageRequestSchema,
   ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js"
+} from "@modelcontextprotocol/sdk/types.js";
 
 const tools = [
   {
@@ -34,28 +34,28 @@ const tools = [
     description: "Send a server-initiated sampling request",
     inputSchema: { type: "object", properties: {}, additionalProperties: true },
   },
-]
+];
 
 const server = new Server(
   { name: "sdk-http", version: "1.0.0" },
   { capabilities: { tools: { listChanged: true } } },
-)
+);
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const tool = request.params.name
-  const args = request.params.arguments ?? {}
+  const tool = request.params.name;
+  const args = request.params.arguments ?? {};
   if (tool === "sdk_http_echo") {
     return {
       content: [{ type: "text", text: typeof args.text === "string" ? args.text : "" }],
-    }
+    };
   }
   if (tool === "sdk_http_isError") {
-    return { content: [{ type: "text", text: "sdk http tool error result" }], isError: true }
+    return { content: [{ type: "text", text: "sdk http tool error result" }], isError: true };
   }
   if (tool === "sdk_http_error") {
-    throw new Error("sdk http handler exploded")
+    throw new Error("sdk http handler exploded");
   }
   if (tool === "sdk_http_server_request") {
     try {
@@ -69,8 +69,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         },
         CreateMessageRequestSchema,
         { timeout: 1500 },
-      )
-      return { content: [{ type: "text", text: "unexpected success" }] }
+      );
+      return { content: [{ type: "text", text: "unexpected success" }] };
     } catch (error) {
       return {
         content: [
@@ -79,48 +79,48 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             text: `request failed code=${String(error?.code)} message=${String(error?.message)}`,
           },
         ],
-      }
+      };
     }
   }
-  return { content: [{ type: "text", text: `unknown: ${String(tool)}` }], isError: true }
-})
+  return { content: [{ type: "text", text: `unknown: ${String(tool)}` }], isError: true };
+});
 
 const transport = new StreamableHTTPServerTransport({
   sessionIdGenerator: () => crypto.randomUUID(),
-})
-await server.connect(transport)
+});
+await server.connect(transport);
 
 const readBody = async (req) => {
-  const chunks = []
-  for await (const chunk of req) chunks.push(chunk)
-  const raw = Buffer.concat(chunks).toString("utf8")
-  if (!raw) return undefined
-  return JSON.parse(raw)
-}
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  if (!raw) return undefined;
+  return JSON.parse(raw);
+};
 
 const httpServer = http.createServer(async (req, res) => {
   try {
-    const body = req.method === "POST" ? await readBody(req) : undefined
-    await transport.handleRequest(req, res, body)
+    const body = req.method === "POST" ? await readBody(req) : undefined;
+    await transport.handleRequest(req, res, body);
   } catch (error) {
     if (!res.headersSent) {
-      res.statusCode = 500
-      res.setHeader("content-type", "application/json")
-      res.end(JSON.stringify({ error: String(error) }))
+      res.statusCode = 500;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ error: String(error) }));
     }
   }
-})
+});
 
 httpServer.listen(0, "127.0.0.1", () => {
-  const address = httpServer.address()
-  const port = typeof address === "object" && address ? address.port : 0
+  const address = httpServer.address();
+  const port = typeof address === "object" && address ? address.port : 0;
   if (process.env.MOCK_HTTP_PORT_FILE) {
-    fs.writeFileSync(process.env.MOCK_HTTP_PORT_FILE, String(port), { mode: 0o600 })
+    fs.writeFileSync(process.env.MOCK_HTTP_PORT_FILE, String(port), { mode: 0o600 });
   }
-  process.stdout.write(`PORT=${port}\n`)
-})
+  process.stdout.write(`PORT=${port}\n`);
+});
 
 process.on("SIGTERM", () => {
-  void server.close().finally(() => httpServer.close(() => process.exit(0)))
-})
-setInterval(() => {}, 1000)
+  void server.close().finally(() => httpServer.close(() => process.exit(0)));
+});
+setInterval(() => {}, 1000);
