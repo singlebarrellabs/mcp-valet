@@ -2,7 +2,7 @@
 
 ## Why
 
-Coding tools spawn every configured Model Context Protocol (MCP) server at startup, so many servers stay resident while idle and slow startup or exhaust memory. The prior OpenCode-only plugin [`opencode-lazy-mcp`](https://github.com/pablobp10/opencode-lazy-mcp) solved part of this, and its plugin-hook approach hides managed servers as disabled in the client. We want one standalone MCP lifecycle gateway that works across coding tools, keeps configured tools discoverable from cache, starts real servers only when a tool call or cold-cache discovery needs them, and lets each client adopt any existing MCP server generically by protocol rather than by a maintained vendor list.
+In the first-wave clients targeted here (OpenCode, Claude Code, Cursor, and VS Code/GitHub Copilot), configured Model Context Protocol (MCP) server entries are normally started for the client session rather than only on demand; this assumption is locked by the real-client smoke tests. With many servers configured, idle servers stay resident and slow startup or exhaust memory. The prior OpenCode-only plugin [`opencode-lazy-mcp`](https://github.com/pablobp10/opencode-lazy-mcp) solved part of this, and its plugin-hook approach hides managed servers as disabled in the client. We want one standalone MCP lifecycle gateway that works across coding tools, keeps configured tools discoverable from cache, starts real servers only when a tool call or cold-cache discovery needs them, and lets each client adopt any existing MCP server generically by protocol rather than by a maintained vendor list.
 
 ## What Changes
 

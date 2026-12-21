@@ -102,7 +102,7 @@ The daemon and shims MUST NOT automatically retry a call that failed with a time
 - **THEN** the daemon reports the timeout without sending a second upstream call for the same request
 
 ### Requirement: Failure and park state is daemon-scoped
-Consecutive failure counts and `parkedUntil` MUST live in a daemon-level registry keyed by server name and config hash, independent of runtime-entry retirement or idle removal. Only running-call execution failures increment the count; success clears both; config-hash change uses a new key; daemon restart resets the registry.
+Consecutive failure counts and `parkedUntil` MUST live in a daemon-level registry keyed by server name and config hash, independent of runtime-entry retirement or idle removal. Tool call execution failures and shared-init failures that a tool call depends on (including the initiator) increment the count; queued, busy, parked, config, and cold-list-only failures do not. Success clears both; config-hash change uses a new key; daemon restart resets the registry.
 
 #### Scenario: Repeated local timeouts can park
 - **WHEN** a server with `parkAfterFailures: 2` times out twice, retiring its entry each time

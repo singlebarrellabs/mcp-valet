@@ -47,15 +47,15 @@ Adoption MUST replace each adopted client entry with a local stdio entry whose c
 - **THEN** the same `google` entry remains in that file with a local command `mcp-valet shim google` and its enabled state unchanged
 
 ### Requirement: Scoped shim stubs require matching server
-Adopt and sync MUST treat an entry as a valet stub only when its command is exactly `["mcp-valet","shim","<server>"]` and `<server>` equals the entry key. Rerunning adopt MUST report stubs as already adopted with no writes; mismatched shim entries are non-stubs.
+Adopt and sync MUST treat an entry as a valet stub only when its command is exactly `["mcp-valet","shim","<server>"]` and `<server>` equals the entry key. Rerunning adopt MUST report stubs as already adopted with no writes; mismatched `mcp-valet shim` entries MUST be rejected as invalid shim references and left unchanged, never imported into canonical config.
 
 #### Scenario: Adopt rerun is idempotent
 - **WHEN** adopt runs again on a client file whose entries were already rewritten to scoped shims
 - **THEN** it reports them as already adopted and writes no files
 
-#### Scenario: Mismatched shim server is not a stub
-- **WHEN** a client entry key is `alpha` but its command is `["mcp-valet","shim","beta"]`
-- **THEN** adopt and sync treat it as a non-stub entry and apply normal adoption or conflict reporting
+#### Scenario: Mismatched or cyclic shim entries are rejected
+- **WHEN** a client file has `alpha: ["mcp-valet","shim","beta"]` and `beta: ["mcp-valet","shim","alpha"]`
+- **THEN** adopt reports both as invalid shim references, leaves them unchanged, imports neither, and no child shim is spawned
 
 ### Requirement: Adopting transactions are serialized
 Adopt and sync MUST acquire a private onboarding lock before reading or planning, hold it through commit or recovery, and revalidate inputs under the lock. A live lock owner MUST cause abort before writes with retryable `MCP_ONBOARDING_BUSY`; stale-journal recovery MUST run only after verifying the lock owner is dead.
