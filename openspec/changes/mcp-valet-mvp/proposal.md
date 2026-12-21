@@ -2,7 +2,7 @@
 
 ## Why
 
-Coding tools spawn every configured Model Context Protocol (MCP) server at startup, so many servers stay resident while idle and slow startup or exhaust memory. `opencode-lazy-mcp` solved part of this for OpenCode only, and its plugin-hook approach hides managed servers as disabled in the client. We want one standalone MCP lifecycle gateway that works across coding tools, keeps configured tools discoverable from cache, starts real servers only when a tool call or cold-cache discovery needs them, and lets each client adopt any existing MCP server generically by protocol rather than by a maintained vendor list.
+Coding tools spawn every configured Model Context Protocol (MCP) server at startup, so many servers stay resident while idle and slow startup or exhaust memory. The prior OpenCode-only plugin [`opencode-lazy-mcp`](https://github.com/pablobp10/opencode-lazy-mcp) solved part of this, and its plugin-hook approach hides managed servers as disabled in the client. We want one standalone MCP lifecycle gateway that works across coding tools, keeps configured tools discoverable from cache, starts real servers only when a tool call or cold-cache discovery needs them, and lets each client adopt any existing MCP server generically by protocol rather than by a maintained vendor list.
 
 ## What Changes
 
@@ -22,7 +22,7 @@ Coding tools spawn every configured Model Context Protocol (MCP) server at start
 - `transport-proxy`: stdio client shim, daemon inter-process communication (IPC), gateway/scoped tool mapping, cached catalog behavior, and upstream stdio/HTTP forwarding for MCP tools.
 - `server-lifecycle`: lazy start, shared daemon, idle shutdown, concurrency queues, timeout/cancellation semantics, process replacement, and park/failure handling.
 - `client-onboarding`: dynamic discovery/import/adoption of MCP server definitions from client configs, shim rewrites, dry-run, backups, and sync.
-- `daemon-control`: daemon auto-start, singleton lock, private file/socket permissions, version handoff, status/doctor/logs/refresh/stop/shutdown operations, and crash cleanup.
+- `daemon-control`: daemon auto-start, singleton lock, private file/socket permissions, version handoff, status/doctor/refresh/stop/shutdown operations, and crash cleanup.
 
 ### Modified Capabilities
 

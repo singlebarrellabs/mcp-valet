@@ -23,7 +23,7 @@ This is a new standalone package under `singlebarrellabs/mcp-valet` with no prod
 
 ### Runtime and packaging
 
-Use TypeScript on Node 22, ESM, built with `tsc`, package name `mcp-valet`, binary `mcp-valet` pointing at `dist/cli.js`, MIT license, committed `package-lock.json`, and `.gitignore` for `node_modules/`, `dist/`, and scratch files. No runtime dependencies are needed for MCP JSON-RPC (JavaScript Object Notation Remote Procedure Call), stdio spawning, `fetch`, or Unix sockets. Dev dependencies: `typescript`, `@types/node`, and the official MCP TypeScript SDK only for independent-client/server interoperability fixtures. CI runs Node 22 with repository contents permission read-only, no publish secrets, `npm ci`, `npm run build`, and `npm test`.
+Use TypeScript on Node 22, ESM, built with `tsc`, package name `mcp-valet`, binary `mcp-valet` pointing at `dist/cli.js`, MIT license, committed `package-lock.json`, and `.gitignore` for `node_modules/`, `dist/`, and scratch files. No runtime dependencies are needed for MCP JSON-RPC (JavaScript Object Notation Remote Procedure Call), stdio spawning, `fetch`, or Unix sockets. Dev dependencies: `typescript`, `@types/node`, and the official MCP TypeScript SDK only for independent-client/server interoperability fixtures. Continuous integration (CI) runs Node 22 with repository contents permission read-only, no publish secrets, `npm ci`, `npm run build`, and `npm test`.
 
 ### Process topology
 
@@ -67,18 +67,18 @@ Scoped shims use `serverInfo.name` `mcp-valet:<server>`. Shim method matrix:
 | Malformed JSON | JSON-RPC `-32700` |
 | Invalid request object | JSON-RPC `-32600` |
 
-Daemon errors map to client JSON-RPC error code `-32000` with `message` and `data.code` carrying the daemon error code. Upstream tool results with `isError: true` are normal results, not JSON-RPC errors. `tools/list_changed` from an upstream clears the server cache and is broadcast as MCP `notifications/tools/list_changed` to connected gateway shims and matching scoped shims.
+Daemon errors map to client JSON-RPC error code `-32000` with `message` and `data.code` carrying the daemon error code. Upstream tool results with `isError: true` are normal results, not JSON-RPC errors. `tools/list_changed` from an upstream clears the server cache and is broadcast as MCP `notifications/tools/list_changed` to connected gateway shims and matching scoped shims. Upstream `initialize` accepts protocol responses `2025-11-25` or `2025-06-18`; the negotiated version is stored per runtime entry, used in subsequent HTTP `MCP-Protocol-Version` headers, and an unsupported or missing version fails `MCP_TRANSPORT`.
 
-### Daemon inter-process communication and security
+### Daemon inter-process communication (IPC) and security
 
 Use line-delimited JavaScript Object Notation (JSON) request/response messages over a Unix-domain socket. Operations: `ping`, `status`, `listTools`, `callTool`, `refresh`, `stop`, `shutdown`. Messages use numeric request ids; responses carry `{result}` or `{error:{message,code,data?}}`.
 
-- Default paths: config `~/.config/mcp-valet/config.jsonc`, state `~/.local/state/mcp-valet/`, socket `valet-v1.sock`, lock `daemon.lock`, PID file `daemon.pid`, metadata `daemon.json`, runtime metadata `runtime.json`, catalog `catalog.json`, log `daemon.log`, backups `backups/`. Test overrides: `MCP_VALET_CONFIG`, `MCP_VALET_STATE_DIR`, `MCP_VALET_SOCKET`.
-- **Permissions:** config and state directories are created `0700`; socket, lock, PID, metadata, catalog, log, canonical config, and backups are `0600`. Set `umask(0o077)` before binding the socket and verify resulting modes; fail closed before accepting requests if any required private mode cannot be established.
+- Default paths: config `~/.config/mcp-valet/config.jsonc`, state `~/.local/state/mcp-valet/`, socket `valet-v1.sock`, daemon lock `daemon.lock`, transient launch lock `launch.lock`, PID file `daemon.pid`, metadata `daemon.json`, runtime metadata `runtime.json`, write journal `write-journal.json`, catalog `catalog.json`, log `daemon.log`, backups `backups/`. Test overrides: `MCP_VALET_CONFIG`, `MCP_VALET_STATE_DIR`, `MCP_VALET_SOCKET`.
+- **Permissions:** config and state directories are created `0700`; socket, lock, PID, metadata, runtime metadata, journal, catalog, log, canonical config, and backups are `0600`. Set `umask(0o077)` before binding the socket and verify resulting modes; fail closed before accepting requests if any required private mode cannot be established.
 - **Trust boundary:** no network listener. Any process that can connect to the `0600` Unix socket is same-user trusted to call every daemon operation, including `callTool`, `stop`, and `shutdown`.
 - **Protocol handshake:** `ping` returns `{ok:true, protocol:1, version, pid}`. A client that sees a missing or mismatched protocol does not send other operations to that daemon.
-- **Auto-start:** first shim acquires `daemon.lock` (`open` with exclusive create); winner spawns a detached `mcp-valet daemon` with `cwd` set to `stateDir`, inherited daemon environment, and `stdio:"ignore"`. Losers wait up to 5 seconds for the socket, retry launch once if the winner vanished, and otherwise fail `MCP_DAEMON_UNAVAILABLE`.
-- **Version handoff:** `daemon.json` records `{pid, version, protocol, socket, startedAt}`. Because `daemon.lock` is independent of socket protocol version, a current client that finds an older live daemon reads `daemon.json`; if the recorded process identity matches, it requests graceful shutdown on the recorded socket when the legacy protocol supports it, otherwise sends SIGTERM to that recorded same-user PID, waits up to 5 seconds for socket exit, then starts the current daemon. If it cannot stop the old daemon, it returns `MCP_DAEMON_INCOMPATIBLE`.
+- **Auto-start:** the first shim acquires the transient `launch.lock` (`open` exclusive create) only to serialize spawning, then a candidate daemon acquires the lifetime `daemon.lock` for its entire process lifetime and records its own PID in it. The winner spawns a detached `mcp-valet daemon` with `cwd` set to `stateDir`, inherited daemon environment, and `stdio:"ignore"`. Losers and spawned candidates that do not own `daemon.lock` wait up to 5 seconds for the socket, retry launch once if the winner vanished, and otherwise fail `MCP_DAEMON_UNAVAILABLE`.
+- **Version handoff:** `daemon.json` records `{pid, version, protocol, socket, startedAt}`. Because `daemon.lock` is independent of socket protocol version, a current client that finds an older live daemon reads `daemon.json`; it verifies the recorded process by PID, command, process group where applicable, and OS start time. When identity matches, it requests graceful shutdown on the recorded socket when the legacy protocol supports it, otherwise sends SIGTERM to that recorded same-user PID, waits up to 5 seconds for socket exit, then starts the current daemon. If it cannot verify or stop the old daemon, it returns `MCP_DAEMON_INCOMPATIBLE`.
 - **Stale state:** lock/PID metadata with a dead process or unconnectable socket is removed after bounded verification. A live lock holder whose socket does not open within 2 seconds is waited on up to 5 seconds and then treated as `MCP_DAEMON_UNRESPONSIVE`.
 - **Idle exit:** default daemon idle interval 300000 ms (`MCP_VALET_DAEMON_IDLE_MS` override for tests); exits only with zero connections and zero runtime entries, removing socket, lock, PID, metadata, and runtime metadata files.
 - **Crash cleanup:** on every local spawn/exit, update `runtime.json` with `{daemonPid, entries:[{server,key,pid,pgid,command,startedAt}]}`. Startup with a dead recorded daemon verifies PID liveness, process-group id, recorded command, and start time via platform process inspection before sending SIGTERM/SIGKILL; unverifiable records are logged and skipped.
@@ -91,7 +91,7 @@ The shim parses MCP JSON-RPC on stdin; stdout carries only MCP JSON-RPC and stde
 
 ### Config schema, defaults, and hashing
 
-Canonical config is JSONC: comments and trailing commas are stripped by a string-aware scanner. Missing config means `{servers:{}}`; malformed JSON or schema errors return `MCP_CONFIG`. Unknown fields in canonical server entries are rejected. Top-level `{ "servers": { "<name>": ... } }`; server names MUST match `^[A-Za-z0-9_-]+$` and MUST NOT contain `__`.
+Canonical config is JSONC: comments and trailing commas are stripped by a string-aware scanner. Missing config means `{servers:{}}`; malformed JSON or schema errors return `MCP_CONFIG`. Unknown fields in canonical server entries are rejected. Top-level `{ "servers": { "<name>": ... } }`; server names MUST match `^[A-Za-z0-9][A-Za-z0-9_-]*$` and MUST NOT contain `__`.
 
 | Field | Applies | Default | Valid values / behavior |
 |---|---|---|---|
@@ -99,12 +99,13 @@ Canonical config is JSONC: comments and trailing commas are stripped by a string
 | `type` | both | inferred | `"local"` with `command` or `"remote"` with `url`; mismatch or ambiguous config is `MCP_CONFIG` |
 | `command` | local | required | non-empty string array |
 | `cwd` | local | canonical-config directory | string path; relative paths resolve as described under Path resolution |
-| `env` | local | `{}` | string map; `environment` accepted as alias; values may contain `{env:NAME}` |
+| `env` | local | `{}` | string map; `environment` accepted as alias only when `env` is absent; both present is `MCP_CONFIG`; values may contain `{env:NAME}` |
 | `url` | remote | required | non-empty absolute `http://` or `https://` URL |
 | `headers` | remote | `{}` | string map; values may contain `{env:NAME}` |
 | `transport` | remote | `"http"` | only `"http"` in this change; `"sse"` returns `MCP_TRANSPORT` |
 | `idleTimeoutMs` | both | `300000` | integer >= 0; `0` disables idle stop |
-| `timeoutMs` | both | `300000` | integer >= 0; `0` disables timeout |
+| `timeoutMs` | both | `300000` | integer >= 0; `0` disables execution timeout; covers actual MCP request only |
+| `initTimeoutMs` | both | `60000` | integer >= 1; watchdog bound for one shared upstream initialization attempt |
 | `maxConcurrent` | both | `1` | integer >= 1 |
 | `maxQueued` | both | `16` | integer >= 0 |
 | `parkAfterFailures` | both | `3` | integer >= 0; `0` disables parking |
@@ -128,19 +129,20 @@ Auto-started daemon `cwd` is `stateDir`, never the first shim's working director
 
 **stdio:** spawn with `detached:true`, newline JSON-RPC, `initialize` with protocol version `2025-11-25`, capabilities `{}`, clientInfo `{name:"mcp-valet",version:"0.1.0"}`, then `notifications/initialized`. It tracks concurrent request ids, supports `{signal}` cancellation, disables its own 60-second timer when the daemon supplies a signal, and rejects server-initiated requests with `-32601` without confusing them with pending responses. Termination sends SIGTERM to the process group, waits up to 1 second, then SIGKILL and waits up to 1 second. `notifications/tools/list_changed` from an upstream clears that server's cache and triggers shim broadcast.
 
-**Streamable HTTP:** POST JSON-RPC with `content-type: application/json`, `accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2025-11-25`, configured headers, and stored `mcp-session-id`. `initialize` is sent and must return a result, followed by `notifications/initialized` (202 or empty body accepted). Responses may be JSON or SSE `data:` events; malformed bodies return `MCP_TRANSPORT`. Redirects use `redirect:"error"` so authorization headers are never forwarded to a redirect target. Response bodies are capped at 16 MiB. On 400/404 with an existing session id, the client clears session state and returns `MCP_TRANSPORT` for that operation; the next operation creates a fresh session rather than retrying the failed call. Timeout abort rejects only that operation and does not poison the client. Server-initiated requests receive `-32601`.
+**Streamable HTTP:** POST JSON-RPC with `content-type: application/json`, `accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2025-11-25` on `initialize` and the negotiated upstream protocol version on later requests, configured headers, and stored `mcp-session-id`. `initialize` is sent and must return a supported result (`2025-11-25` or `2025-06-18`), followed by `notifications/initialized` (202 or empty body accepted); an unsupported or missing version fails `MCP_TRANSPORT`. Responses may be JSON or SSE `data:` events; malformed bodies return `MCP_TRANSPORT`. Redirects use `redirect:"error"` so authorization headers are never forwarded to a redirect target. Response bodies are capped at 16 MiB. On 400/404 with an existing session id, the client clears session state and returns `MCP_TRANSPORT` for that operation; the next operation creates a fresh session rather than retrying the failed call. Timeout abort rejects only that operation and does not poison the client. Server-initiated requests appearing in HTTP response streams are detected, logged by method/id without secrets, and ignored because this change has no Streamable HTTP server-to-client request channel.
 
 Alternative considered: timer around the client IPC request from send time. Rejected because queued calls inherit another call's clock, causing the original head-of-line cascade.
 
 ### Concurrency, lifecycle, timeouts, and failure taxonomy
 
-Each runtime entry has a first-in, first-out (FIFO) semaphore with `maxConcurrent` slots and `maxQueued` waiters, a serialized initialization promise (`initPromise`), an idle timer, and a retired flag. There is no whole-operation lock.
+Each runtime entry has a first-in, first-out (FIFO) semaphore with `maxConcurrent` slots and `maxQueued` waiters, a shared initialization promise (`initPromise`) with a watchdog (default `initTimeoutMs` 60000), an idle timer, and a retired flag. There is no whole-operation lock.
 
-1. Config resolution validates the server/tool and parked fast-reject before acquiring a slot.
-2. Acquire a semaphore slot (or fail `MCP_BUSY`); start the operation deadline **after** slot acquisition. The deadline excludes queue wait and covers shared initialization plus the actual MCP request.
-3. Resolve `initPromise` once under a short initialization mutex; then execute the actual upstream list/call. The deadline ends when the actual MCP call resolves/rejects, before cache or notification bookkeeping.
-4. On timeout, abort the operation signal. Local stdio awaits termination, retires the entry, and only then releases its slot; queued callers observing a retired entry release that slot and loop to the daemon's map for the replacement entry so only one replacement process is created. Other already-running calls on the retired entry fail `MCP_TRANSPORT` without automatic retry. Remote calls return `MCP_TIMEOUT` with `; remote operation may still be running`.
-5. Success resets the idle timer and clears failure/park state for `<server>\0<hash>`. Idle callback reschedules while in-flight count is non-zero; idle removal does not clear the failure/park registry.
+1. Config resolution validates the server/tool and performs parked fast-reject before acquiring a slot.
+2. Acquire a semaphore slot (or fail `MCP_BUSY`). Queue wait is excluded from every caller's deadline.
+3. If initialization has not completed, attach to the single shared init attempt under a short initialization mutex. Its initializer alone runs `initialize` under an `initTimeoutMs` watchdog (independent of `timeoutMs`, including `timeoutMs: 0`). Waiters consume no execution deadline while initialization is pending. On init failure or watchdog expiry, local stdio terminates/retires the entry before freeing slots; every waiter receives the same failure and the attempt increments failure/park state once (not once per waiter) when at least one waiter is a tool call, using `MCP_TIMEOUT` for watchdog expiry or `MCP_TRANSPORT` otherwise. A cold-list-only attempt records `lastError` without park increment.
+4. After `initPromise` resolves, each caller starts a fresh execution deadline of `timeoutMs` covering only the actual upstream `tools/list` or `tools/call` request. The deadline ends when that MCP call resolves/rejects, before cache or notification bookkeeping.
+5. On execution timeout, abort the operation signal. Local stdio awaits termination, retires the entry, and only then releases its slot; queued callers observing a retired entry release that slot and loop to the daemon's map for the replacement entry so only one replacement process is created. Other already-running calls on the retired entry fail `MCP_TRANSPORT` without automatic retry. Remote calls return `MCP_TIMEOUT` with `; remote operation may still be running`.
+6. Success resets the idle timer and clears failure/park state for `<server>\0<hash>`. Idle callback reschedules while in-flight count is non-zero; idle removal does not clear the failure/park registry.
 
 Failure/park registry is daemon-level keyed by `<server>\0<configHash>`, independent of entry lifetime. A success clears the key; a config-hash change uses a new key and old keys for non-current configs are pruned on status/config reload; daemon restart resets it.
 
@@ -150,12 +152,12 @@ Failure/park registry is daemon-level keyed by `<server>\0<configHash>`, indepen
 | `MCP_BAD_REQUEST` / `MCP_UNKNOWN_SERVER` / `MCP_UNKNOWN_TOOL` / `MCP_DISABLED` | invalid operation or unknown/disabled target | no | `-32000` data.code |
 | `MCP_BUSY` | `maxQueued` full while acquiring slot | no | `-32000` data.code |
 | `MCP_PARKED` | server parked | no | `-32000` data.code |
-| `MCP_TIMEOUT` | running call exceeded `timeoutMs` | yes | `-32000` data.code |
-| `MCP_TRANSPORT` | spawn/initialize failure, HTTP non-2xx/connection/protocol/session expired, upstream JSON-RPC error, local retired-other-call | yes for a running call; no for cold list | `-32000` data.code |
+| `MCP_TIMEOUT` | running call exceeded `timeoutMs`, or shared init watchdog expired | yes once per init attempt when a tool call waited; yes for running call | `-32000` data.code |
+| `MCP_TRANSPORT` | spawn/initialize failure, HTTP non-2xx/connection/protocol/session expired, upstream JSON-RPC error, local retired-other-call | yes once per init attempt when a tool call waited; yes for a running call; no for cold list | `-32000` data.code |
 | `MCP_DAEMON_*` | daemon launch/version/socket failure | no | `-32000` data.code |
 | `MCP_INTERNAL` | unexpected daemon bug | no | `-32000` data.code |
 
-Cold-cache `tools/list` runs through the same semaphore/timeout/termination path but its failures record `lastError` and do not increment the call failure/park count. Gateway list skips failed servers; scoped list returns the error. Upstream results with `isError: true` are returned unchanged and count as a successful call, clearing failures.
+Cold-cache `tools/list` runs through the same semaphore/init/execution timeout/termination path but its failures record `lastError` and do not increment the call failure/park count when no tool call waited on that init attempt. Gateway list skips failed servers; scoped list returns the error. Upstream results with `isError: true` are returned unchanged and count as a successful call, clearing failures.
 
 ### Cache and gateway routing
 
@@ -172,17 +174,24 @@ First-wave adapter registry: `detect()`, `read()`, `plan()`, `write()`. Adapter 
 | Cursor | project `.cursor/mcp.json`; home `~/.cursor/mcp.json` | `mcpServers` | `command` + `args`; `env`, `cwd`; remote `url`, `headers` |
 | VS Code / GitHub Copilot | project `.vscode/mcp.json` | `servers` | `type:"stdio"` `command` + `args`, `env`, `cwd`; `type:"http"` `url`, `headers`; `sse` reported unsupported and left unchanged |
 
-Enabled mapping preserves each adapter's explicit disabled/enabled flag; absent flag means enabled. Placeholder translation maps `{env:NAME}` and `${NAME}` to canonical `{env:NAME}`; other placeholder syntax is reported and left unexpanded.
+Entry-key validation happens during planning before any writes: client entry keys that fail canonical server-name validation are reported as unsupported and left unchanged without aborting valid entries; valid entries in the same file are still adopted (mixed valid/invalid fixture). Disabled entries are adopted with canonical `enabled: false`, rewritten to scoped shims preserving their disabled flag, and never started unless enabled later. Enabled mapping preserves each adapter's explicit disabled/enabled flag; absent flag means enabled. Placeholder translation maps `{env:NAME}` and `${NAME}` to canonical `{env:NAME}`; other placeholder syntax is reported and left unexpanded.
 
-All scan/dry-run/planning operations are file-read only and never spawn or connect to upstreams. Adoption rewrites each adopted entry in place to a local stdio entry `command: ["mcp-valet","shim","<server>"]`, preserving entry key and enabled state; remote entries become this scoped local shim while canonical config keeps the original URL/headers. `sync` ignores entries already equal to that scoped shim form, adopts newly added non-stub entries, rewrites those new entries to scoped shims, and refuses same-name changed definitions as conflicts before any writes. Identical definitions dedupe.
+All scan/dry-run/planning operations are file-read only and never spawn or connect to upstreams. Adoption and sync recognize an existing scoped shim entry (`command: ["mcp-valet","shim","<server>"]`) as already adopted: rerunning adopt reports it and performs no writes for stubs, and sync ignores stubs when scanning for new entries. Adoption rewrites each adopted valid entry in place to a local stdio entry `command: ["mcp-valet","shim","<server>"]`, preserving entry key and enabled/disabled state; remote entries become this scoped local shim while canonical config keeps the original URL/headers. `sync` adopts newly added non-stub valid entries, rewrites those new entries to scoped shims, and refuses same-name changed definitions as conflicts before any writes. Identical definitions dedupe.
 
-Write protocol for adopt/sync: validate/plan all files and detect conflicts first; create backups under `stateDir/backups/` (`0700` dir, `0600` files, name `<basename>.<UTC timestamp>.<counter>.bak`, exclusive create); abort before writes if any backup fails; write temp files `0600` in the target directory and rename; write client files in sorted path order and canonical config last; on any failure restore all previously written files from backups and report. Dry-run and idempotent sync perform no writes. Sync writes only when adding new definitions and backs up canonical config plus modified client files.
+Write protocol for adopt/sync:
+
+1. Validate/plan all files, reject invalid entry keys as unsupported/unchanged, and detect conflicts before any write.
+2. For each modified config path, if the path is a symlink, resolve its real target and write the target while preserving the link; reject non-regular targets before writes. Record logical and resolved target paths.
+3. Create backups under `stateDir/backups/` (`0700` dir, `0600` files, `<basename>.<UTC timestamp>.<counter>.bak`, exclusive create) for existing canonical and client files; abort before writes if any backup fails. Keep the latest 10 backup sets per resolved target; prune older backups only after a successful transaction, never pruning any backup referenced by an active journal.
+4. Write `stateDir/write-journal.json` (`0600`) atomically with transaction id, resolved targets, backups, temp paths, and pending/completed phases.
+5. Write temp files `0600` in each target directory and rename canonical config first, then client files in sorted path order, updating the journal atomically after each rename. Canonical-first order means a crash can leave original client entries alongside canonical definitions but never a client shim stub whose definition is missing.
+6. On any detected write failure, restore all previously written targets from backups and remove the journal; if rollback fails, keep the journal and report backup and failing paths for manual recovery. On the next `adopt`, `sync`, or `doctor` after a crash, an unfinished journal is detected: adopt/sync completes the recorded roll-forward from the recorded temp/backup state when valid, otherwise refuses and reports the manual rollback paths; `doctor` reports the interrupted transaction. Dry-run and idempotent sync perform no writes. Sync writes only when adding new definitions and backs up canonical plus modified client files.
 
 Alternative considered: collapse all servers into one gateway entry. Rejected as the onboarding default because clients that adopt many servers would lose per-server entries/namespaces; gateway mode remains available manually.
 
 ### CLI and observability
 
-Commands: `daemon`, `shim [server]`, `status [--json]`, `doctor [--json]`, `refresh [server]`, `stop [server]`, `shutdown`, `adopt --client <name> [--dry-run] [--json]`, `sync [--dry-run] [--json]`. Human-readable output by default; JSON with `--json`. Status reports daemon PID/socket/protocol/version and per-server enabled/type/cache count/catalog freshness/loaded/initialized/inFlight/lastError/failures/parkedUntil/gatewayIssues. Doctor additionally checks config parse, directory/file modes, socket reachability, protocol match, cache hash freshness, and stale runtime metadata.
+Commands: `daemon`, `shim [server]`, `status [--json]`, `doctor [--json]`, `refresh [server]`, `stop [server]`, `shutdown`, `adopt --client <name> [--dry-run] [--json]`, `sync [--dry-run] [--json]`. Human-readable output by default; JSON with `--json`. Status reports daemon PID/socket/protocol/version and per-server enabled/type/cache count/catalog freshness/loaded/initialized/inFlight/lastError/failures/parkedUntil/gatewayIssues. Doctor additionally checks config parse, directory/file modes, socket reachability, protocol match, cache hash freshness, stale runtime metadata, interrupted write journal, symlink target validity, and backup retention state.
 
 ## Risks / Trade-offs
 
@@ -190,7 +199,7 @@ Commands: `daemon`, `shim [server]`, `status [--json]`, `doctor [--json]`, `refr
 - **Clients ignore `tools/list_changed`** → broadcast notification plus explicit `mcp-valet refresh`; tool calls always use current upstream and errors are explicit.
 - **Gateway mode namespaces tools** → scoped shim mode preserves native names and is the onboarding default.
 - **Remote timeout cannot prove server stopped** → error text/docs state unknown outcome; no retries; queued calls proceed after abort.
-- **Client config rewrite risk** → dry-run, private backups, atomic writes, rollback, and conflict abort before writes.
+- **Client config rewrite risk** → dry-run, private backups with retention, symlink-preserving writes, canonical-first journaled writes, roll-forward/rollback, and conflict abort before writes.
 - **Old daemon or crash leaves orphans** → version handoff with verified identity and startup orphan cleanup with command/start-time verification; unverifiable records are logged, not killed.
 - **One shim per adopted server uses more memory** → gateway mode remains available for one-process setups; docs state the trade-off.
 

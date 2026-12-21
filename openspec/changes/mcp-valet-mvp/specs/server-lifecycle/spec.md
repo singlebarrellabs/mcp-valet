@@ -55,11 +55,22 @@ The daemon MUST limit in-flight operations per entry to `maxConcurrent` (default
 - **THEN** a new call fails with `MCP_BUSY` without starting an upstream or incrementing failure state
 
 ### Requirement: Operation timeout excludes queue wait
-The operation deadline MUST start only after a concurrency slot is acquired; waiting in the FIFO queue or for shared initialization MUST NOT consume the caller's timeout.
+The operation deadline MUST start only after a concurrency slot is acquired and shared initialization has resolved; waiting in the FIFO queue or for shared initialization MUST NOT consume the caller's timeout.
 
 #### Scenario: Queued call does not inherit slow call clock
 - **WHEN** call A runs slowly and call B with a shorter timeout queues behind it with `maxConcurrent: 1`
 - **THEN** call B times out only if its own execution exceeds its timeout after A finishes
+
+### Requirement: Shared initialization has its own watchdog
+One shared initialization attempt per entry MUST run under an `initTimeoutMs` watchdog (default 60000, minimum 1) independent of `timeoutMs`. On watchdog expiry or initialization failure, local stdio is terminated and the entry retired before slots release; waiting tool calls receive the same failure and increment failure/park state once per attempt, or zero times if only cold-cache listing waited.
+
+#### Scenario: Slow initialization gets fresh execution budget
+- **WHEN** shared initialization takes longer than `timeoutMs` but less than `initTimeoutMs`, then the tool call executes within its own `timeoutMs`
+- **THEN** initialization succeeds and the call returns its result without timing out due to initialization time
+
+#### Scenario: Hung initialization fails without hanging slots
+- **WHEN** shared initialization exceeds `initTimeoutMs` with two tool calls waiting
+- **THEN** the watchdog terminates the local process, both waiters fail with the same `MCP_TIMEOUT`, slots are released, and the park counter increments once
 
 ### Requirement: Timed-out local server is terminated before slot release
 When a local stdio operation exceeds its timeout, the daemon MUST abort the client operation, terminate the upstream process group, retire the runtime entry, and only then release its concurrency slot so queued calls run on a fresh process. Other already-running calls on the retired entry fail without automatic retry.

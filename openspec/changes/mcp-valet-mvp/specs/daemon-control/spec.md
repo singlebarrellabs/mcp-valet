@@ -7,7 +7,7 @@ Provide a secure, automatically started singleton daemon that coordinates all mc
 ## ADDED Requirements
 
 ### Requirement: First shim auto-starts the daemon
-When a shim cannot connect to the daemon socket, it MUST acquire a launch lock, start a detached daemon with an explicit working directory and inherited environment, wait up to a bounded timeout for the socket, and retry or report `MCP_DAEMON_UNAVAILABLE` if the winner never listens.
+When a shim cannot connect to the daemon socket, it MUST acquire a transient launch lock, start a detached daemon that acquires the lifetime daemon lock, wait up to a bounded timeout for the socket, and retry or report `MCP_DAEMON_UNAVAILABLE` if the winner never listens.
 
 #### Scenario: Shim starts missing daemon
 - **WHEN** a client starts a shim and no daemon socket exists

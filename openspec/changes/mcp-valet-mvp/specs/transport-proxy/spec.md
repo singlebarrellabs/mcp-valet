@@ -72,6 +72,13 @@ The shim MUST negotiate MCP protocol versions `2025-11-25` and `2025-06-18`, adv
 - **WHEN** a client sends `initialize` with a supported protocol version
 - **THEN** the shim responds with that version, `capabilities: {tools: {listChanged: true}}`, and `serverInfo` for `mcp-valet`
 
+### Requirement: Upstreams negotiate supported protocol versions
+Upstream `initialize` MUST accept protocol responses `2025-11-25` and `2025-06-18`, store the negotiated version per runtime entry, use it on subsequent Streamable HTTP `MCP-Protocol-Version` headers, and fail `MCP_TRANSPORT` on an unsupported or missing version.
+
+#### Scenario: HTTP upstream selects older supported version
+- **WHEN** an HTTP upstream responds to `initialize` with protocol version `2025-06-18`
+- **THEN** subsequent requests from that entry send `MCP-Protocol-Version: 2025-06-18`
+
 ### Requirement: Tool routing errors are explicit
 Unknown gateway tools, disabled servers, and unavailable upstreams MUST return an MCP error that identifies the failing server or tool instead of an empty success.
 
