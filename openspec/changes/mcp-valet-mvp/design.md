@@ -2,7 +2,7 @@
 
 ## Context
 
-This is a new standalone package under `singlebarrellabs/mcp-valet` with no production code or migration state. See `proposal.md` for motivation and the four capability specs for required behavior. The implementation targets macOS and Linux with Node 22, ECMAScript modules (ESM), and Unix-domain sockets. The wire target is the Model Context Protocol (MCP) specification revision `2025-11-25` with negotiation support for `2025-06-18`; client adapter paths and config keys are first-wave assumptions locked by fixture and real-client smoke tests (see [MCP specification](https://modelcontextprotocol.io/specification/2025-11-25)).
+This is a new standalone package under `singlebarrellabs/mcp-valet` with no production code or migration state. See `proposal.md` for motivation and the four capability specs for required behavior. The implementation targets macOS and Linux with Node 22, ECMAScript modules (ESM), and Unix-domain sockets. The wire target is the Model Context Protocol (MCP) specification revision `2025-11-25` with negotiation support for `2025-06-18`; client adapter paths and config keys are first-wave assumptions locked by fixture/config-load tests plus an OpenCode real-client smoke test, with other real-client smoke coverage recorded as a limitation when the client is unavailable (see [MCP specification](https://modelcontextprotocol.io/specification/2025-11-25)).
 
 ## Goals / Non-Goals
 
@@ -165,7 +165,7 @@ Cold-cache `tools/list` runs through the same semaphore/init/execution timeout/t
 
 ### Client onboarding
 
-First-wave adapter registry: `detect()`, `read()`, `plan()`, `write()`. Adapter paths/keys (assumptions locked by fixtures and smoke tests):
+First-wave adapter registry: `detect()`, `read()`, `plan()`, `write()`. Adapter paths/keys (assumptions locked by fixture/config-load tests and an OpenCode real-client smoke test; other real-client smoke coverage is recorded as a limitation when unavailable):
 
 | Client | Files | Top-level key | Entry mapping |
 |---|---|---|---|
