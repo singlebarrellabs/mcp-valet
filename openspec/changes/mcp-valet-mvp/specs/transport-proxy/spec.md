@@ -7,7 +7,7 @@ Expose configured Model Context Protocol (MCP) tools to coding tools through a s
 ## ADDED Requirements
 
 ### Requirement: Gateway mode namespaces configured tools
-In gateway mode the shim MUST expose tools from every enabled configured server using the name `<server>__<tool>`, where server names use only `[A-Za-z0-9_-]` and MUST NOT contain `__`. If two names collide or a generated name is invalid, the daemon MUST omit every conflicting tool, log each conflict, and report it in `status` and `doctor`.
+In gateway mode the shim MUST expose tools from every enabled configured server using the name `<server>__<tool>`, where server names match `^[A-Za-z0-9][A-Za-z0-9_-]*$` and MUST NOT contain `__`. If two names collide or a generated name is invalid, the daemon MUST omit every conflicting tool, log each conflict, and report it in `status` and `doctor`.
 
 #### Scenario: Gateway exposes namespaced tools
 - **WHEN** a client lists tools from the gateway shim with servers `alpha` and `beta`
@@ -18,7 +18,7 @@ In gateway mode the shim MUST expose tools from every enabled configured server 
 - **THEN** no colliding tool is exposed, the conflict is logged, and `status` reports the affected server and tool names
 
 #### Scenario: Invalid server name is rejected
-- **WHEN** canonical config defines a server name containing `__` or characters outside `[A-Za-z0-9_-]`
+- **WHEN** canonical config defines a server name containing `__`, leading `-` or `_`, or characters outside `^[A-Za-z0-9][A-Za-z0-9_-]*$`
 - **THEN** config validation fails with a server-name error before any upstream starts
 
 ### Requirement: Scoped shim preserves native tool names

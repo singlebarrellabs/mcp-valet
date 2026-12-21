@@ -40,18 +40,32 @@ Scanning, dry-run, adopt planning, sync planning, status, and doctor MUST perfor
 - **THEN** the report lists planned changes and no client config or valet config file is written
 
 ### Requirement: Adoption rewrites each entry to a scoped shim
-Adoption MUST replace each adopted client MCP entry with a local stdio entry whose command is `mcp-valet shim <server>`, preserving the entry key and enabled/disabled state, and MUST store the original definition in canonical config. Remote source entries are converted to the same scoped local shim form. Rerunning adopt MUST recognize existing scoped shim entries, report them as already adopted, and make no writes for them.
+Adoption MUST replace each adopted client entry with a local stdio entry whose command is `mcp-valet shim <server>`, preserving entry key and enabled/disabled state, and store the original definition in canonical config; remote entries become the same scoped local shim.
 
 #### Scenario: Adopted entry keeps its name and enabled state
 - **WHEN** adoption imports an enabled server named `google` from a client config
 - **THEN** the same `google` entry remains in that file with a local command `mcp-valet shim google` and its enabled state unchanged
 
+### Requirement: Scoped shim stubs require matching server
+Adopt and sync MUST treat an entry as a valet stub only when its command is exactly `["mcp-valet","shim","<server>"]` and `<server>` equals the entry key. Rerunning adopt MUST report stubs as already adopted with no writes; mismatched shim entries are non-stubs.
+
 #### Scenario: Adopt rerun is idempotent
 - **WHEN** adopt runs again on a client file whose entries were already rewritten to scoped shims
 - **THEN** it reports them as already adopted and writes no files
 
+#### Scenario: Mismatched shim server is not a stub
+- **WHEN** a client entry key is `alpha` but its command is `["mcp-valet","shim","beta"]`
+- **THEN** adopt and sync treat it as a non-stub entry and apply normal adoption or conflict reporting
+
+### Requirement: Adopting transactions are serialized
+Adopt and sync MUST acquire a private onboarding lock before reading or planning, hold it through commit or recovery, and revalidate inputs under the lock. A live lock owner MUST cause abort before writes with retryable `MCP_ONBOARDING_BUSY`; stale-journal recovery MUST run only after verifying the lock owner is dead.
+
+#### Scenario: Concurrent transaction fails cleanly
+- **WHEN** two adopt or sync processes add different servers at the same time
+- **THEN** one holds the lock and commits while the other aborts before writes with `MCP_ONBOARDING_BUSY`, leaving no lost canonical definitions or stub missing from canonical config
+
 ### Requirement: Adoption writes are private and journaled
-Applying adoption or sync MUST create private backups of modified existing files before writing, MUST write a private transaction journal before writes, MUST rename canonical config before client files, and MUST keep the latest 10 backup sets per target. A detected write failure MUST restore written files; a crash MUST be recoverable by the next adopt, sync, or doctor, or report manual rollback paths.
+Applying adoption or sync MUST create private backups of modified existing files before writing, MUST write a private transaction journal before writes, MUST record prior target existence, MUST rename canonical config before client files, and MUST keep the latest 10 backup sets per target. Detected failure MUST restore existing targets from backups and remove newly created targets without backups.
 
 #### Scenario: Adoption modifies only MCP entries
 - **WHEN** adoption rewrites a client config containing theme, model, and MCP settings
@@ -61,6 +75,10 @@ Applying adoption or sync MUST create private backups of modified existing files
 - **WHEN** creating any required backup fails
 - **THEN** no client or canonical config file is modified and the command reports the failed backup path
 
+#### Scenario: Rollback removes newly created canonical config
+- **WHEN** canonical config did not exist before adoption and a later client rename fails
+- **THEN** rollback removes the newly created canonical file and leaves no partial stub committed
+
 #### Scenario: Crash between canonical and client writes recovers
 - **WHEN** the process stops after canonical config rename but before all client renames
 - **THEN** the journal remains and the next adopt or sync rolls forward or reports exact manual recovery paths without leaving a stub missing from canonical config
@@ -69,12 +87,16 @@ Applying adoption or sync MUST create private backups of modified existing files
 - **WHEN** more than 10 successful backup sets exist for one resolved target and a new transaction succeeds
 - **THEN** older sets beyond the latest 10 are removed while active journal backups are retained
 
-### Requirement: Adoption preserves symlinked configs
-Adoption and sync MUST resolve a symlinked config path to its regular target, keep the symlink in place, and update the target. Non-regular targets or unresolvable links MUST be rejected and reported before any writes.
+### Requirement: Adoption preserves symlinks and rejects hardlinks
+Adoption and sync MUST resolve a symlinked config path to its regular target, keep the symlink in place, and update the target. Non-regular targets, unresolvable links, or regular targets with hardlink count greater than 1 MUST be rejected and reported before any writes.
 
 #### Scenario: Symlinked client config stays a symlink
 - **WHEN** the client config path is a symlink to a regular target file
 - **THEN** adoption updates the target file, preserves the symlink, and records the resolved target backup
+
+#### Scenario: Hardlinked config is rejected
+- **WHEN** a modified config target has link count greater than 1
+- **THEN** adoption reports the target path and aborts before writing any file
 
 ### Requirement: Source definitions preserve unexpanded placeholders
 Adopted canonical definitions MUST store normalized transport, command or URL, environment, headers, and working directory without expanding daemon environment values. First-wave adapters MUST translate `{env:NAME}` and `${NAME}` placeholders to canonical `{env:NAME}` and report unsupported placeholder syntax rather than expanding it.
@@ -84,7 +106,7 @@ Adopted canonical definitions MUST store normalized transport, command or URL, e
 - **THEN** the daemon can still start the adopted server from the canonical valet config
 
 ### Requirement: Sync ignores valet stubs and imports new servers
-`mcp-valet sync` MUST ignore client entries already rewritten to `mcp-valet shim <server>`, import definitions for newly added non-stub entries, rewrite those new entries to scoped shims, and report additions. Identical existing definitions are unchanged; a same-name definition with different normalized content MUST be reported as a conflict and MUST abort before any writes.
+`mcp-valet sync` MUST ignore valet stubs, import definitions for newly added non-stub entries, rewrite those new entries to scoped shims, and report additions. Identical existing definitions are unchanged; same-name different content MUST be reported as a conflict and abort before writes.
 
 #### Scenario: New client server is synced
 - **WHEN** a server is added to a supported client config after adoption and sync runs
