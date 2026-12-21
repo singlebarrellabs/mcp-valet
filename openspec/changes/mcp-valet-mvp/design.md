@@ -42,7 +42,7 @@ pointing at `dist/cli.js`, MIT license, committed `package-lock.json`, and `.git
 (JavaScript Object Notation Remote Procedure Call), stdio spawning, `fetch`, or Unix sockets. Dev
 dependencies: `typescript`, `@types/node`, the official MCP TypeScript SDK for
 independent-client/server interoperability fixtures, and Biome and markdownlint-cli2 for lint and
-format checks. Continuous integration (CI) runs Node 22 with repository contents permission
+format checks. Continuous integration (CI) runs Node 24 with repository contents permission
 read-only, no publish secrets, `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`,
 `npm run build`, and `node dist/cli.js --version`.
 

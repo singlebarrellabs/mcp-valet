@@ -8,7 +8,7 @@
 - [x] 1.2 Add `test/` harness using `node:test`, a mock stdio Model Context Protocol (MCP) server,
       and dev-only official MCP SDK fixtures for independent client/server interoperability; verify
       `npm test` runs build and the baseline suite exits 0.
-- [x] 1.3 Configure continuous integration (CI) for Node 22 with repository contents permission
+- [x] 1.3 Configure continuous integration (CI) for Node 24 with repository contents permission
       read-only and no publish secrets, running `npm ci`, `npm run build`, and `npm test`; verify
       workflow matches scripts and document commands in `README.md`.
 

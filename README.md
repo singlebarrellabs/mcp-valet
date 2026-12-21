@@ -40,7 +40,7 @@ npm run lint
 node --check dist/*.js
 ```
 
-CI runs on Node 22 with `contents: read` and runs `npm ci`, `npm run typecheck`,
+CI runs on Node 24 with `contents: read` and runs `npm ci`, `npm run typecheck`,
 `npm run lint`, `npm test`, `npm run build`, and `node dist/cli.js --version`
 (see `.github/workflows/ci.yml`).
 
