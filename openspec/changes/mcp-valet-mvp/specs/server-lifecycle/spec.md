@@ -2,19 +2,23 @@
 
 ## Purpose
 
-Manage upstream MCP server lifecycle lazily and safely across clients, including shared reuse, idle shutdown, concurrency queues, timeouts, process replacement, and failure parking.
+Manage upstream Model Context Protocol (MCP) server lifecycle lazily and safely across clients, including shared reuse, idle shutdown, concurrency queues, timeouts, process replacement, and failure parking.
 
 ## ADDED Requirements
 
-### Requirement: Servers start lazily on tool calls
-The daemon MUST NOT start a local stdio server or open a remote connection solely because a shim initialized or listed cached tools; it MUST start or connect on the first tool call that needs the upstream.
+### Requirement: Servers start lazily except cold-cache discovery
+Shim initialization and a cached `tools/list` MUST NOT start or connect to an upstream. A cache-miss `tools/list` MAY start or connect once to fetch the catalog, and the first tool call MUST start or connect the upstream when it is not running.
 
 #### Scenario: First call starts upstream
-- **WHEN** a client invokes a tool whose upstream is not running and no process is alive
+- **WHEN** a client invokes a tool whose upstream is not running and no initialized runtime entry exists
 - **THEN** the daemon starts or connects to the upstream, initializes MCP, and performs the tool call
 
+#### Scenario: Cached list starts no upstream
+- **WHEN** a client initializes a shim and lists tools with a fresh matching catalog
+- **THEN** no upstream process is spawned and no remote connect is attempted
+
 ### Requirement: Idle servers stop automatically
-A running upstream MUST stop after its configured idle timeout with no in-flight operations, and an in-flight operation MUST delay idle shutdown until it finishes.
+A running upstream MUST stop after its configured idle timeout with no in-flight operations, and an in-flight operation MUST delay idle shutdown until it finishes. Idle removal MUST NOT clear failure count or parked state.
 
 #### Scenario: Idle timeout stops server
 - **WHEN** no operations run for the configured idle timeout
@@ -24,22 +28,41 @@ A running upstream MUST stop after its configured idle timeout with no in-flight
 - **WHEN** the idle timer fires while an operation is in flight
 - **THEN** the daemon reschedules idle checking and does not close the upstream mid-call
 
+#### Scenario: Idle removal preserves park state
+- **WHEN** a parked server's idle entry is removed and a call arrives before the park deadline
+- **THEN** the call is still rejected as parked without starting the upstream
+
 ### Requirement: One runtime entry serves matching clients
-Clients using the same server name and config hash MUST share one daemon runtime entry, one concurrency semaphore, and one per-server lock.
+Clients using the same server name and config hash MUST share one daemon runtime entry, one FIFO concurrency queue, and at most one replacement process after retirement.
 
 #### Scenario: Two clients share one process
 - **WHEN** two shims on the same daemon call tools from the same configured server
 - **THEN** only one upstream process is started for that server and config hash
 
+#### Scenario: Concurrent calls after retirement share replacement
+- **WHEN** a retired entry has multiple queued callers waiting and they retry against a fresh entry
+- **THEN** exactly one replacement upstream process is created for that server and config hash
+
+### Requirement: Concurrency follows configured limits
+The daemon MUST limit in-flight operations per entry to `maxConcurrent` (default 1), queue up to `maxQueued` (default 16) in FIFO order, and reject further calls with `MCP_BUSY` without counting them as execution failures. Initialization is serialized separately from operation concurrency.
+
+#### Scenario: Concurrent calls within limit execute together
+- **WHEN** `maxConcurrent` is 2 and two calls start on one entry
+- **THEN** both calls may execute without waiting for each other and initialization runs once before both
+
+#### Scenario: Queue full fails fast
+- **WHEN** all concurrency slots are active and the queue already holds `maxQueued` waiters
+- **THEN** a new call fails with `MCP_BUSY` without starting an upstream or incrementing failure state
+
 ### Requirement: Operation timeout excludes queue wait
-The operation deadline MUST start only after the semaphore and per-server lock are acquired; waiting for queue capacity or another call MUST NOT consume the caller's timeout.
+The operation deadline MUST start only after a concurrency slot is acquired; waiting in the FIFO queue or for shared initialization MUST NOT consume the caller's timeout.
 
 #### Scenario: Queued call does not inherit slow call clock
-- **WHEN** call A runs slowly and call B with a shorter timeout queues behind it
+- **WHEN** call A runs slowly and call B with a shorter timeout queues behind it with `maxConcurrent: 1`
 - **THEN** call B times out only if its own execution exceeds its timeout after A finishes
 
-### Requirement: Timed-out local server is terminated before lock release
-When a local stdio operation exceeds its timeout, the daemon MUST abort the client operation, terminate the upstream process group, retire the runtime entry, and only then release the per-server lock so queued calls run on a fresh process.
+### Requirement: Timed-out local server is terminated before slot release
+When a local stdio operation exceeds its timeout, the daemon MUST abort the client operation, terminate the upstream process group, retire the runtime entry, and only then release its concurrency slot so queued calls run on a fresh process. Other already-running calls on the retired entry fail without automatic retry.
 
 #### Scenario: Local timeout kills late side effects
 - **WHEN** a local tool exceeds its timeout and would write a marker after the deadline
@@ -53,14 +76,18 @@ When a remote HTTP operation exceeds its timeout, the daemon MUST abort the clie
 - **THEN** the error contains `MCP_TIMEOUT` semantics and states that the remote operation may still be running
 
 ### Requirement: Timed-out calls are not retried
-The daemon and plugin shims MUST NOT automatically retry a call that failed with a timeout error.
+The daemon and shims MUST NOT automatically retry a call that failed with a timeout error.
 
 #### Scenario: Timeout does not duplicate side effects
 - **WHEN** a tool call times out
 - **THEN** the daemon reports the timeout without sending a second upstream call for the same request
 
-### Requirement: Failures park only running-call failures
-Only failures of calls that actually executed on the upstream MAY increment the server's consecutive failure count toward parking; queued, busy, or parked rejections MUST NOT increment it, and a successful call MUST clear the failure count and parked state.
+### Requirement: Failure and park state is daemon-scoped
+Consecutive failure counts and `parkedUntil` MUST live in a daemon-level registry keyed by server name and config hash, independent of runtime-entry retirement or idle removal. Only running-call execution failures increment the count; success clears both; config-hash change uses a new key; daemon restart resets the registry.
+
+#### Scenario: Repeated local timeouts can park
+- **WHEN** a server with `parkAfterFailures: 2` times out twice, retiring its entry each time
+- **THEN** the second timeout parks the server until `parkedRetryMs` elapses
 
 #### Scenario: Queued success clears parked state
 - **WHEN** a timed-out call reaches the park threshold and a queued call then succeeds
@@ -68,4 +95,4 @@ Only failures of calls that actually executed on the upstream MAY increment the 
 
 #### Scenario: Parked server rejects calls fast
 - **WHEN** a server is parked and a client calls it before the park deadline
-- **THEN** the daemon rejects the call without starting or contacting the upstream
+- **THEN** the daemon rejects the call with `MCP_PARKED` without starting or contacting the upstream and without incrementing failures
