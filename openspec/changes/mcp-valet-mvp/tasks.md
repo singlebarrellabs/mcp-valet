@@ -51,7 +51,7 @@
 ## 7. Integration Verification
 
 - [x] 7.1 Run a test-verified end-to-end isolated flow: adopt fixture client config, start shim, confirm cached list starts no upstream, call tool to start it, verify timeout/park semantics with `maxConcurrent:1`, stop by idle timeout, confirm `status`/`doctor`; verify by automated test output.
-- [ ] 7.2 Run `npm ci`, `npm run build`, `npm test`, and `node --check dist/*.js`, fix failures, and record exact passing output and client/upstream versions in the PR handoff; verify worktree contains no generated artifacts outside `.gitignore`.
+- [x] 7.2 Run `npm ci`, `npm run build`, `npm test`, and `node --check dist/*.js`, fix failures, and record exact passing output and client/upstream versions in the PR handoff; verify worktree contains no generated artifacts outside `.gitignore`.
 
 ## Workflow follow-up
 
