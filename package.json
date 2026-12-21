@@ -1,0 +1,29 @@
+{
+  "name": "mcp-valet",
+  "version": "0.1.0",
+  "description": "Cross-client lazy MCP gateway with a shared daemon and stdio shim",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "mcp-valet": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.1",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}
