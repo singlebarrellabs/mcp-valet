@@ -296,7 +296,9 @@ spawn, connect to, or fetch discovered upstreams.
   `opencode.json`/`.jsonc`, `~/.config/opencode/opencode.json`/`.jsonc`, and
   `OPENCODE_CONFIG` if set; entry mapping accepts local `command` array or
   string+`args`, `environment`/`env`, `cwd`, `enabled`, and remote `url`,
-  `headers`.
+  `headers`. OpenCode enables OAuth for remote entries unless `oauth` is
+  `false`, so remote entries without `oauth: false` are reported unsupported
+  and left unchanged.
 - Claude Code (`claude-code`): top-level `mcpServers`; files are project
   `.mcp.json` and home `~/.claude.json`; entry mapping accepts `command` string
   plus `args` array, `env`, `cwd`, and remote `url`, `headers`.
@@ -440,5 +442,6 @@ matching `repository.url` required for publishing from GitHub.
 ## Deferred scope
 
 Windows named pipes, OAuth flows, legacy SSE transport, resources/prompts,
-elicitation/sampling, remote wake/tunnels, tool-output caching, container
-sandboxing, and an OpenCode-specific plugin UI are deferred to later changes.
+server instructions passthrough, elicitation/sampling, remote wake/tunnels,
+tool-output caching, container sandboxing, and an OpenCode-specific plugin UI
+are deferred to later changes.

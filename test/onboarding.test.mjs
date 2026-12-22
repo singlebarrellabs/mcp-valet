@@ -91,6 +91,7 @@ test("OpenCode adapter maps local/remote entries, disabled state, placeholders, 
         remote1: {
           type: "remote",
           url: "https://example.test/mcp",
+          oauth: false,
           // biome-ignore lint/suspicious/noTemplateCurlyInString: literal placeholder fixture
           headers: { Authorization: "Bearer ${API_KEY}" },
           enabled: false,
@@ -184,6 +185,7 @@ test("OpenCode v2 adapter reads and rewrites mcp.servers entries and preserves m
           v2remote: {
             type: "remote",
             url: "https://v2.example.test/mcp",
+            oauth: false,
             headers: { Authorization: "Bearer {env:API_KEY}" },
           },
         },
@@ -233,6 +235,10 @@ test("OAuth remote entries are reported unsupported and left unchanged while oau
             url: "https://oauth.example.test/mcp",
             oauth: { client_id: "{env:CLIENT_ID}", scope: "read" },
           },
+          defaultOauth: {
+            type: "remote",
+            url: "https://default-oauth.example.test/mcp",
+          },
         },
       },
     };
@@ -241,15 +247,18 @@ test("OAuth remote entries are reported unsupported and left unchanged while oau
     const byName = new Map(report.servers.map((server) => [server.name, server]));
     assert.equal(byName.get("plain").action, "add");
     assert.equal(byName.get("oauthRemote").action, "unsupported");
+    assert.equal(byName.get("defaultOauth").action, "unsupported");
     const canonical = readCanonical(options.canonicalConfig);
     assert.equal(canonical.servers.plain.type, "remote");
     assert.equal(canonical.servers.oauthRemote, undefined);
+    assert.equal(canonical.servers.defaultOauth, undefined);
     const rewritten = readClient(file);
     assert.deepEqual(rewritten.mcp.servers.plain, {
       type: "local",
       command: ["mcp-valet", "shim", "plain"],
     });
     assert.deepEqual(rewritten.mcp.servers.oauthRemote, original.mcp.servers.oauthRemote);
+    assert.deepEqual(rewritten.mcp.servers.defaultOauth, original.mcp.servers.defaultOauth);
   });
 });
 
