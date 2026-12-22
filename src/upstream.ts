@@ -10,6 +10,7 @@ import {
   type ToolDef,
 } from "./config.ts";
 import { ConfigError, ValetError } from "./errors.ts";
+import { usableInstructions } from "./instruction-limits.ts";
 import { VERSION } from "./version.ts";
 
 export type UpstreamCallOptions = { signal?: AbortSignal };
@@ -17,6 +18,7 @@ export type UpstreamCallOptions = { signal?: AbortSignal };
 export interface UpstreamClient {
   readonly alive: boolean;
   readonly pid?: number;
+  readonly instructions: string | undefined;
   initialize(options?: UpstreamCallOptions): Promise<void>;
   listTools(options?: UpstreamCallOptions): Promise<ToolDef[]>;
   callTool(name: string, args: unknown, options?: UpstreamCallOptions): Promise<unknown>;
@@ -51,6 +53,7 @@ export class StdioUpstream implements UpstreamClient {
   private readonly onServerRequest?: (method: string, id: unknown) => void;
   private closed = false;
   private failure: Error | null = null;
+  private instructionsValue: string | undefined;
 
   constructor(config: LocalServerConfig, options: StdioOptions = {}) {
     this.timeoutMs = Math.max(0, options.timeoutMs ?? 60_000);
@@ -85,6 +88,10 @@ export class StdioUpstream implements UpstreamClient {
 
   get pid(): number | undefined {
     return this.proc.pid;
+  }
+
+  get instructions(): string | undefined {
+    return this.instructionsValue;
   }
 
   private fail(error: Error): void {
@@ -239,13 +246,15 @@ export class StdioUpstream implements UpstreamClient {
       false,
       options,
     );
-    const version = (result as { protocolVersion?: unknown } | undefined)?.protocolVersion;
+    const parsed = result as { protocolVersion?: unknown; instructions?: unknown } | undefined;
+    const version = parsed?.protocolVersion;
     if (version !== "2025-11-25" && version !== "2025-06-18") {
       throw new ValetError(
         "MCP_TRANSPORT",
         "upstream returned unsupported or missing protocol version",
       );
     }
+    this.instructionsValue = usableInstructions(parsed?.instructions);
     await this.send("notifications/initialized", {}, true);
   }
 
@@ -367,6 +376,7 @@ export class HttpUpstream implements UpstreamClient {
   private nextId = 1;
   private failure: Error | null = null;
   private initializationReset = false;
+  private instructionsValue: string | undefined;
   private readonly onServerRequest?: (method: string, id: unknown) => void;
 
   constructor(
@@ -382,6 +392,10 @@ export class HttpUpstream implements UpstreamClient {
     return this.failure === null;
   }
 
+  get instructions(): string | undefined {
+    return this.instructionsValue;
+  }
+
   consumeInitializationReset(): boolean {
     const reset = this.initializationReset;
     this.initializationReset = false;
@@ -393,6 +407,7 @@ export class HttpUpstream implements UpstreamClient {
     this.negotiatedVersion = "2025-11-25";
     this.failure = null;
     this.initializationReset = false;
+    this.instructionsValue = undefined;
   }
 
   private parseMessages(text: string): JsonRpcMessage[] {
@@ -517,7 +532,8 @@ export class HttpUpstream implements UpstreamClient {
     if (!result || typeof result !== "object") {
       throw new ValetError("MCP_TRANSPORT", "initialize returned no result");
     }
-    const version = (result as { protocolVersion?: unknown }).protocolVersion;
+    const parsed = result as { protocolVersion?: unknown; instructions?: unknown };
+    const version = parsed.protocolVersion;
     if (typeof version !== "string" || !SUPPORTED_UPSTREAM_VERSIONS.has(version)) {
       throw new ValetError(
         "MCP_TRANSPORT",
@@ -525,6 +541,7 @@ export class HttpUpstream implements UpstreamClient {
       );
     }
     this.negotiatedVersion = version;
+    this.instructionsValue = usableInstructions(parsed.instructions);
     await this.request({ method: "notifications/initialized", params: {} }, true, options);
   }
 

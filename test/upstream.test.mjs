@@ -264,7 +264,11 @@ test("Streamable HTTP negotiates older version, sends headers/session, parses JS
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify(
-          jsonRpcResult(body.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} } }),
+          jsonRpcResult(body.id, {
+            protocolVersion: "2025-06-18",
+            capabilities: { tools: {} },
+            instructions: "Use HTTP tools.",
+          }),
         ),
       );
       return;
@@ -300,6 +304,7 @@ test("Streamable HTTP negotiates older version, sends headers/session, parses JS
   try {
     await upstream.initialize();
     assert.equal(server.requests[0].headers["mcp-protocol-version"], "2025-11-25");
+    assert.equal(upstream.instructions, "Use HTTP tools.");
     const tools = await upstream.listTools();
     assert.deepEqual(tools, [{ name: "t1" }]);
     const called = await upstream.callTool("t1", { a: 1 });
@@ -309,6 +314,66 @@ test("Streamable HTTP negotiates older version, sends headers/session, parses JS
     );
     assert.ok(initialized);
     assert.equal(initialized.body.id, undefined);
+  } finally {
+    await server.close();
+  }
+});
+
+test("upstream instructions are capped at 32 KiB per server", async () => {
+  const below = "x".repeat(32 * 1024 - 1);
+  const exact = "x".repeat(32 * 1024);
+  const over = "x".repeat(32 * 1024 + 1);
+  const stdioInstructions = async (text) => {
+    const upstream = new StdioUpstream(localConfig({ MOCK_INSTRUCTIONS: text }), {
+      canonicalConfigPath: path.join(root, "config.jsonc"),
+    });
+    try {
+      await upstream.initialize();
+      return upstream.instructions;
+    } finally {
+      await upstream.terminate();
+    }
+  };
+  assert.equal(await stdioInstructions(below), below);
+  assert.equal(await stdioInstructions(exact), exact);
+  assert.equal(await stdioInstructions(over), undefined);
+
+  let serverInstructions = below;
+  const server = await startHttp((request, res) => {
+    const { body } = request;
+    if (body.method === "initialize") {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify(
+          jsonRpcResult(body.id, {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            instructions: serverInstructions,
+          }),
+        ),
+      );
+      return;
+    }
+    if (body.method === "notifications/initialized") {
+      res.statusCode = 202;
+      res.end();
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  const upstream = new HttpUpstream(remoteConfig(server.url));
+  try {
+    await upstream.initialize();
+    assert.equal(upstream.instructions, below);
+    upstream.reset();
+    serverInstructions = exact;
+    await upstream.initialize();
+    assert.equal(upstream.instructions, exact);
+    upstream.reset();
+    serverInstructions = over;
+    await upstream.initialize();
+    assert.equal(upstream.instructions, undefined);
   } finally {
     await server.close();
   }

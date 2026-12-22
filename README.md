@@ -144,8 +144,12 @@ changing config or env lines does.
 
 State defaults to `~/.local/state/mcp-valet/` (override `MCP_VALET_STATE_DIR`).
 Socket defaults to `<stateDir>/valet-v1.sock` (override `MCP_VALET_SOCKET`).
-`catalog.json` has shape `{version:1, servers:{name:{hash, tools, updatedAt}}}`,
-written atomically (`0600` temp file plus rename) under `0700` directories.
+`catalog.json` has shape
+`{version:2, servers:{name:{hash, tools, instructions?, updatedAt}}}`, written
+atomically (`0600` temp file plus rename) under `0700` directories.
+`instructions` is the upstream server's `initialize` instructions text when
+provided. Catalogs saved by earlier releases (`version:1`) are discarded so
+the first fresh `tools/list` recaptures tools and instructions.
 
 ## CLI
 
@@ -182,8 +186,14 @@ requests a supported version, `initialize` returns it; otherwise the shim
 returns `2025-11-25`. Scoped shims report `serverInfo.name` as
 `mcp-valet:<server>`; gateway shims report `mcp-valet`.
 
-- `initialize`: local response with `capabilities:{tools:{listChanged:true}}`;
-  starts no daemon or upstream.
+- `initialize`: local response with `capabilities:{tools:{listChanged:true}}`,
+  plus `instructions` from a fresh cached catalog when the upstream supplied
+  them; starts no daemon or upstream. Instructions are labeled as untrusted
+  provider text and encoded as a JSON object mapping server name to text
+  (scoped shims include only their server; gateway shims include every
+  enabled matching server in name order), so server text cannot create
+  another server's heading. Oversized instructions (more than 32 kibibytes (KiB) per
+  server or 64 KiB total) are omitted.
 - `ping`: local empty result `{}`.
 - `notifications/*`: accepted and ignored; no response.
 - `tools/list`: forwarded to daemon; `{tools}` returned.
@@ -203,8 +213,15 @@ an upstream is forwarded to connected gateway shims and matching scoped shims.
 ## Lifecycle, cache, and failure semantics
 
 - Shim initialization and cached `tools/list` never start or connect to an
-  upstream. Cold-cache `tools/list` starts/connects once; the first tool call
-  starts an idle server.
+  upstream. Cold-cache `tools/list` starts/connects once and caches the tools
+  and upstream `initialize` instructions; later shim initialization reads
+  matching cached instructions from disk. A first cold-cache session has no
+  instructions until that catalog is populated. Instructions are omitted when
+  the config hash changes, after refresh, or after a stdio upstream
+  `tools/list_changed` invalidation. Server instructions are untrusted provider
+  text: the gateway labels and JSON-escapes them to keep per-server attribution,
+  but a configured server can still attempt prompt injection, so configure only
+  trusted servers. The first tool call starts an idle server.
 - Each runtime entry has a FIFO semaphore (`maxConcurrent` slots, `maxQueued`
   waiters), one shared initialization promise with an `initTimeoutMs` watchdog,
   an idle timer, and a retired flag.
@@ -442,6 +459,5 @@ matching `repository.url` required for publishing from GitHub.
 ## Deferred scope
 
 Windows named pipes, OAuth flows, legacy SSE transport, resources/prompts,
-server instructions passthrough, elicitation/sampling, remote wake/tunnels,
-tool-output caching, container sandboxing, and an OpenCode-specific plugin UI
-are deferred to later changes.
+elicitation/sampling, remote wake/tunnels, tool-output caching, container
+sandboxing, and an OpenCode-specific plugin UI are deferred to later changes.

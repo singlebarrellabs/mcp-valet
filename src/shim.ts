@@ -2,6 +2,7 @@ import readline from "node:readline";
 import { connectDaemon } from "./daemon-control.ts";
 import type { DaemonClient } from "./daemon-ipc.ts";
 import { errorMessage } from "./errors.ts";
+import { cachedInstructions } from "./instructions.ts";
 import { VERSION } from "./version.ts";
 
 const SUPPORTED_VERSIONS = new Set(["2025-11-25", "2025-06-18"]);
@@ -99,18 +100,17 @@ export const runShim = async (scopedServer?: string): Promise<void> => {
     if (method === "initialize") {
       const requested = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
       const protocolVersion = SUPPORTED_VERSIONS.has(requested) ? requested : "2025-11-25";
-      send({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion,
-          capabilities: { tools: { listChanged: true } },
-          serverInfo: {
-            name: scopedServer ? `mcp-valet:${scopedServer}` : "mcp-valet",
-            version: VERSION,
-          },
+      const result: Record<string, unknown> = {
+        protocolVersion,
+        capabilities: { tools: { listChanged: true } },
+        serverInfo: {
+          name: scopedServer ? `mcp-valet:${scopedServer}` : "mcp-valet",
+          version: VERSION,
         },
-      });
+      };
+      const instructions = cachedInstructions(scopedServer);
+      if (instructions !== undefined) result.instructions = instructions;
+      send({ jsonrpc: "2.0", id, result });
       return;
     }
     if (method === "ping") {
