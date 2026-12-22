@@ -361,11 +361,13 @@ config does not prevent the daemon from starting the server.
 Recorded smoke test output (`test/smoke.test.mjs`):
 
 - OpenCode, `opencode v2.5.1`: adopted scoped shim config loaded by
-  `opencode --standalone debug config`; scoped shim
-  `initialize`/`tools/list`/`tools/call` verified directly.
-  `opencode --standalone mcp list` in the isolated environment returned
-  `No MCP servers configured`, so OpenCode session-startup behavior remains an
-  unverified client limitation in this environment.
+  `opencode --standalone debug config`; an isolated `opencode serve` instance
+  registers the adopted `fixture` server through `GET /api/mcp` and starts the
+  shim's upstream; scoped shim `initialize`/`tools/list`/`tools/call` verified
+  directly. A single `opencode --standalone mcp list` call can report no
+  configured servers on a cold location (an upstream OpenCode startup race,
+  [anomalyco/opencode#54192](https://github.com/anomalyco/opencode/issues/54192)),
+  so the smoke check uses the running server's API instead.
 - Claude Code, not installed: adapter path/key fixture tests only;
   session-startup behavior remains an assumption.
 - Cursor, not installed: adapter path/key fixture tests only; session-startup

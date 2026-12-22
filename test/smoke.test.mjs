@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -36,7 +36,38 @@ const writeShimBin = (root) => {
   return bin;
 };
 
-test("real client smoke: OpenCode config-load and scoped shim calls; startup limitation recorded", async (t) => {
+const waitForServeReady = (child, timeoutMs) =>
+  new Promise((resolve, reject) => {
+    let output = "";
+    const finish = (error, value) => {
+      clearTimeout(timer);
+      child.stdout.off("data", onData);
+      child.stderr.off("data", onData);
+      child.off("exit", onExit);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const onData = (chunk) => {
+      output += chunk;
+      const url = output.match(/server listening on (http:\/\/127\.0\.0\.1:\d+)/);
+      const password = output.match(/server password (\S+)/);
+      if (url && password) finish(null, { url: url[1], password: password[1] });
+    };
+    const onExit = (code) => {
+      finish(new Error(`opencode serve exited ${code}: ${output.slice(0, 2000)}`));
+    };
+    const timer = setTimeout(() => {
+      finish(new Error(`opencode serve did not report address: ${output.slice(0, 2000)}`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
+    child.once("exit", onExit);
+  });
+
+test("real client smoke: OpenCode config-load, session MCP registration, and scoped shim calls", async (t) => {
   const opencodeVersion = commandVersion("opencode");
   console.log(`client-smoke opencode version: ${opencodeVersion ?? "not installed"}`);
   const claudeVersion = commandVersion("claude");
@@ -136,26 +167,61 @@ test("real client smoke: OpenCode config-load and scoped shim calls; startup lim
       "client-smoke opencode config-load: adopted scoped shim entry is loaded by debug config",
     );
 
-    const list = spawnSync("opencode", ["--standalone", "mcp", "list", "--print-logs"], {
-      cwd: proj,
-      env: childEnv,
-      encoding: "utf8",
-      timeout: 30000,
-    });
-    const listOutput = `${list.stdout}${list.stderr}`;
-    console.log(`client-smoke opencode mcp list exit=${list.status}`);
-    console.log(`client-smoke opencode mcp list stdout:\n${list.stdout}`);
-    assert.equal(list.status, 0, `opencode mcp list failed: ${listOutput.slice(0, 2000)}`);
-    if (/No MCP servers configured/i.test(list.stdout)) {
-      console.log(
-        "client-smoke opencode session-startup: LIMITATION - OpenCode v2.5.1 mcp list API returned no configured servers in isolated smoke despite debug config loading the adopted entry; session-startup remains unverified in this environment",
+    const realProj = fs.realpathSync(proj);
+    const serve = spawn(
+      "opencode",
+      ["serve", "--port", "0", "--hostname", "127.0.0.1", "--print-logs"],
+      { cwd: proj, env: childEnv, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    try {
+      const ready = await waitForServeReady(serve, 20000);
+      console.log(`client-smoke opencode serve: listening at ${ready.url}`);
+      const mcpForProject = () => {
+        const result = spawnSync(
+          "opencode",
+          [
+            "api",
+            "--server",
+            ready.url,
+            "GET",
+            `/api/mcp?location[directory]=${encodeURIComponent(realProj)}`,
+          ],
+          {
+            cwd: proj,
+            env: { ...childEnv, OPENCODE_PASSWORD: ready.password },
+            encoding: "utf8",
+            timeout: 15000,
+          },
+        );
+        if (result.status !== 0) {
+          throw new Error(`opencode api failed: ${result.stdout}${result.stderr}`.slice(0, 2000));
+        }
+        const parsed = JSON.parse(result.stdout.trim());
+        return Array.isArray(parsed.data) ? parsed.data : [];
+      };
+      const registered = await waitFor(
+        () => {
+          const data = mcpForProject();
+          return data.find((item) => item.name === "fixture") ?? null;
+        },
+        { timeout: 20000, interval: 250, label: "opencode registering adopted MCP server" },
       );
-    } else {
-      assert.match(listOutput, /fixture/i);
+      console.log(
+        `client-smoke opencode session-startup: adopted scoped shim registered (${JSON.stringify(registered)})`,
+      );
       await waitFor(() => lineCount(spawnLog) >= 1, {
-        timeout: 8000,
+        timeout: 15000,
         label: "opencode starting adopted shim upstream",
       });
+      console.log(
+        "client-smoke opencode session-startup: adopted shim started the fixture upstream",
+      );
+    } finally {
+      serve.kill("SIGTERM");
+      await waitFor(() => serve.exitCode !== null || serve.signalCode !== null, {
+        timeout: 5000,
+        label: "opencode serve exit",
+      }).catch(() => serve.kill("SIGKILL"));
     }
 
     // Verify initialize/tools/list/tools/call through the scoped shim directly as well.
