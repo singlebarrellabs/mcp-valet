@@ -17,6 +17,8 @@ import {
   configDir,
   configPath,
   journalPath,
+  oauthDir,
+  oauthStatePath,
   onboardingLockPath,
   socketPath,
   stateDir,
@@ -294,6 +296,34 @@ export const localDoctorChecks = (): DoctorCheck[] => {
     });
   } else {
     checks.push({ name: "backups", ok: true, message: "none" });
+  }
+  const odir = oauthDir();
+  if (fs.existsSync(odir)) {
+    try {
+      const mode = fs.statSync(odir).mode & 0o777;
+      checks.push({
+        name: "oauth-dir-mode",
+        ok: (mode & 0o077) === 0,
+        message: `${mode.toString(8)} ${odir}`,
+      });
+    } catch (error) {
+      checks.push({ name: "oauth-dir-mode", ok: false, message: errorMessage(error) });
+    }
+    for (const [name, serverConfig] of Object.entries(config.servers)) {
+      if (serverConfig.type !== "remote" || !serverConfig.oauth) continue;
+      const file = oauthStatePath(name);
+      if (!fs.existsSync(file)) continue;
+      try {
+        const mode = fs.statSync(file).mode & 0o777;
+        checks.push({
+          name: `oauth-state:${name}`,
+          ok: (mode & 0o077) === 0,
+          message: `${mode.toString(8)} ${file}`,
+        });
+      } catch (error) {
+        checks.push({ name: `oauth-state:${name}`, ok: false, message: errorMessage(error) });
+      }
+    }
   }
   return checks;
 };

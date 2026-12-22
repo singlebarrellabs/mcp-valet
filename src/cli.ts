@@ -2,12 +2,18 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadCatalog, saveCatalog } from "./catalog.ts";
-import { isValidServerName, SERVER_NAME_PATTERN } from "./config.ts";
+import {
+  isValidServerName,
+  loadConfig,
+  type RemoteServerConfig,
+  SERVER_NAME_PATTERN,
+} from "./config.ts";
 import { runDaemon } from "./daemon.ts";
 import { PROTOCOL_VERSION, pingDaemon } from "./daemon-control.ts";
 import { DaemonClient } from "./daemon-ipc.ts";
 import { errorMessage, ValetError } from "./errors.ts";
 import { localDoctorChecks, offlineStatus } from "./inspect.ts";
+import { oauthLogin, oauthLogout } from "./oauth.ts";
 import {
   adoptClient,
   type ClientName,
@@ -31,6 +37,8 @@ Usage:
   mcp-valet shutdown
   mcp-valet adopt --client <name> [--dry-run] [--json]
   mcp-valet sync [--dry-run] [--json]
+  mcp-valet auth <server> [--no-browser] [--json]
+  mcp-valet logout <server> [--json]
   mcp-valet --help
   mcp-valet --version
 
@@ -45,11 +53,14 @@ Commands:
   adopt --client <name>      Adopt existing client MCP entries behind scoped shims.
                              Clients: ${FIRST_WAVE_CLIENTS.join(", ")}.
   sync                       Import newly added client MCP entries.
+  auth <server>              Authorize an OAuth remote server and store its tokens.
+  logout <server>            Remove stored OAuth tokens for a server.
 
 Options:
   --dry-run                  Report adopt/sync changes without writing files.
   --json                     Emit machine-readable JSON.
   --client <name>            Client adapter to adopt (required for adopt).
+  --no-browser               Print the OAuth URL without opening a browser.
   --help                     Show this help.
   --version                  Show the version.
 
@@ -108,11 +119,24 @@ const reportLines = (report: OperationReport): string => {
 
 const parseFlags = (
   args: string[],
-  allowed: { json?: boolean; dryRun?: boolean; client?: boolean; positionalMax?: number },
-): { positionals: string[]; json: boolean; dryRun: boolean; client?: string } => {
+  allowed: {
+    json?: boolean;
+    dryRun?: boolean;
+    client?: boolean;
+    noBrowser?: boolean;
+    positionalMax?: number;
+  },
+): {
+  positionals: string[];
+  json: boolean;
+  dryRun: boolean;
+  noBrowser: boolean;
+  client?: string;
+} => {
   const positionals: string[] = [];
   let json = false;
   let dryRun = false;
+  let noBrowser = false;
   let client: string | undefined;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -124,6 +148,10 @@ const parseFlags = (
       if (!allowed.dryRun)
         throw new ValetError("MCP_BAD_REQUEST", "--dry-run is not supported for this command");
       dryRun = true;
+    } else if (arg === "--no-browser") {
+      if (!allowed.noBrowser)
+        throw new ValetError("MCP_BAD_REQUEST", "--no-browser is not supported for this command");
+      noBrowser = true;
     } else if (arg === "--client") {
       if (!allowed.client)
         throw new ValetError("MCP_BAD_REQUEST", "--client is not supported for this command");
@@ -141,7 +169,7 @@ const parseFlags = (
       }
     }
   }
-  return { positionals, json, dryRun, client };
+  return { positionals, json, dryRun, noBrowser, client };
 };
 
 const withLiveDaemon = async <T>(
@@ -345,7 +373,65 @@ const cmdSync = async (args: string[]): Promise<void> => {
   else printOut(reportLines(report));
 };
 
-export const main = async (argv: string[]): Promise<void> => {
+const requireRemoteOAuthServer = (server: string): RemoteServerConfig => {
+  const config = loadConfig();
+  const serverConfig = config.servers[server];
+  if (!serverConfig) {
+    throw new ValetError("MCP_CONFIG", `unknown server: ${server}`);
+  }
+  if (serverConfig.type !== "remote" || !serverConfig.oauth) {
+    throw new ValetError("MCP_CONFIG", `server ${server} has no oauth config`);
+  }
+  return serverConfig;
+};
+
+const cmdAuth = async (
+  args: string[],
+  authLogin: typeof oauthLogin = oauthLogin,
+): Promise<void> => {
+  const flags = parseFlags(args, { json: true, noBrowser: true, positionalMax: 1 });
+  const server = flags.positionals[0];
+  if (server === undefined) throw new ValetError("MCP_BAD_REQUEST", "auth requires a server");
+  if (!isValidServerName(server)) {
+    throw new ValetError(
+      "MCP_CONFIG",
+      `server name must match ${SERVER_NAME_PATTERN.source} and must not contain __`,
+    );
+  }
+  const serverConfig = requireRemoteOAuthServer(server);
+  const result = await authLogin(server, serverConfig, {
+    noBrowser: flags.noBrowser,
+    log: (line) => {
+      if (flags.json) process.stderr.write(`${line}\n`);
+      else printOut(line);
+    },
+  });
+  if (flags.json) {
+    jsonOut({ ok: true, ...result });
+    return;
+  }
+  printOut(`authenticated ${server}`);
+};
+
+const cmdLogout = async (args: string[]): Promise<void> => {
+  const flags = parseFlags(args, { json: true, positionalMax: 1 });
+  const server = flags.positionals[0];
+  if (server === undefined) throw new ValetError("MCP_BAD_REQUEST", "logout requires a server");
+  if (!isValidServerName(server)) {
+    throw new ValetError(
+      "MCP_CONFIG",
+      `server name must match ${SERVER_NAME_PATTERN.source} and must not contain __`,
+    );
+  }
+  const removed = oauthLogout(server);
+  if (flags.json) jsonOut({ ok: true, server, removed });
+  else printOut(removed ? `logged out ${server}` : `no stored oauth state for ${server}`);
+};
+
+export const main = async (
+  argv: string[],
+  overrides: { authLogin?: typeof oauthLogin } = {},
+): Promise<void> => {
   const [command, ...rest] = argv;
   if (!command || command === "--help" || command === "-h" || command === "help") {
     printOut(USAGE);
@@ -379,6 +465,8 @@ export const main = async (argv: string[]): Promise<void> => {
   if (command === "shutdown") return cmdShutdown(rest);
   if (command === "adopt") return cmdAdopt(rest);
   if (command === "sync") return cmdSync(rest);
+  if (command === "auth") return cmdAuth(rest, overrides.authLogin);
+  if (command === "logout") return cmdLogout(rest);
   throw new ValetError(
     "MCP_BAD_REQUEST",
     `unknown command: ${command}\nRun mcp-valet --help for usage.`,

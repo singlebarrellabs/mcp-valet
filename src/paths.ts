@@ -21,6 +21,8 @@ export const journalPath = (): string => path.join(stateDir(), "write-journal.js
 export const catalogPath = (): string => path.join(stateDir(), "catalog.json");
 export const logPath = (): string => path.join(stateDir(), "daemon.log");
 export const backupsDir = (): string => path.join(stateDir(), "backups");
+export const oauthDir = (): string => path.join(stateDir(), "oauth");
+export const oauthStatePath = (server: string): string => path.join(oauthDir(), `${server}.json`);
 
 export const configDir = (): string => path.dirname(configPath());
 

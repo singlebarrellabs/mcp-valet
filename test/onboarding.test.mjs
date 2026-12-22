@@ -218,7 +218,7 @@ test("OpenCode v2 adapter reads and rewrites mcp.servers entries and preserves m
   });
 });
 
-test("OAuth remote entries are reported unsupported and left unchanged while oauth:false is adopted", async () => {
+test("OpenCode OAuth remote entries are adopted with OAuth config while oauth:false stays header-only", async () => {
   await withRoot(async ({ proj, options }) => {
     const file = path.join(proj, "opencode.json");
     const original = {
@@ -233,11 +233,24 @@ test("OAuth remote entries are reported unsupported and left unchanged while oau
           oauthRemote: {
             type: "remote",
             url: "https://oauth.example.test/mcp",
-            oauth: { client_id: "{env:CLIENT_ID}", scope: "read" },
+            oauth: {
+              client_id: "{env:CLIENT_ID}",
+              client_secret: "{env:CLIENT_SECRET}",
+              scope: "read",
+              callback_port: 19876,
+              redirect_uri: "http://127.0.0.1:19876/callback",
+              auth_server_metadata_url:
+                "https://auth.example.test/.well-known/openid-configuration",
+            },
           },
           defaultOauth: {
             type: "remote",
             url: "https://default-oauth.example.test/mcp",
+          },
+          aliasOauth: {
+            type: "remote",
+            url: "https://alias-oauth.example.test/mcp",
+            oauth: { clientId: "{env:ALIAS_ID}", future_field: true },
           },
         },
       },
@@ -246,19 +259,66 @@ test("OAuth remote entries are reported unsupported and left unchanged while oau
     const report = adoptClient("opencode", options);
     const byName = new Map(report.servers.map((server) => [server.name, server]));
     assert.equal(byName.get("plain").action, "add");
-    assert.equal(byName.get("oauthRemote").action, "unsupported");
-    assert.equal(byName.get("defaultOauth").action, "unsupported");
-    const canonical = readCanonical(options.canonicalConfig);
-    assert.equal(canonical.servers.plain.type, "remote");
-    assert.equal(canonical.servers.oauthRemote, undefined);
-    assert.equal(canonical.servers.defaultOauth, undefined);
-    const rewritten = readClient(file);
-    assert.deepEqual(rewritten.mcp.servers.plain, {
-      type: "local",
-      command: ["mcp-valet", "shim", "plain"],
+    assert.equal(byName.get("oauthRemote").action, "add");
+    assert.equal(byName.get("defaultOauth").action, "add");
+    assert.equal(byName.get("aliasOauth").action, "add");
+    assert.ok(
+      report.warnings.some((warning) => warning.includes("future_field")),
+      "unknown oauth fields are reported as warnings",
+    );
+    const canonical = readCanonical(options.canonicalConfig).servers;
+    assert.equal(canonical.plain.type, "remote");
+    assert.equal(canonical.plain.oauth, undefined);
+    assert.equal(canonical.plain.headers.Authorization, "Bearer {env:TOKEN}");
+    assert.deepEqual(canonical.oauthRemote.oauth, {
+      client_id: "{env:CLIENT_ID}",
+      client_secret: "{env:CLIENT_SECRET}",
+      scope: "read",
+      callback_port: 19876,
+      redirect_uri: "http://127.0.0.1:19876/callback",
+      auth_server_metadata_url: "https://auth.example.test/.well-known/openid-configuration",
     });
-    assert.deepEqual(rewritten.mcp.servers.oauthRemote, original.mcp.servers.oauthRemote);
-    assert.deepEqual(rewritten.mcp.servers.defaultOauth, original.mcp.servers.defaultOauth);
+    assert.deepEqual(canonical.defaultOauth.oauth, {});
+    assert.deepEqual(canonical.aliasOauth.oauth, { client_id: "{env:ALIAS_ID}" });
+    const rewritten = readClient(file);
+    for (const name of ["plain", "oauthRemote", "defaultOauth", "aliasOauth"]) {
+      assert.deepEqual(rewritten.mcp.servers[name], {
+        type: "local",
+        command: ["mcp-valet", "shim", name],
+      });
+    }
+  });
+});
+
+test("OAuth config conflicting with static Authorization header is reported malformed and unchanged", async () => {
+  await withRoot(async ({ proj, options }) => {
+    const file = path.join(proj, "opencode.json");
+    const entry = {
+      type: "remote",
+      url: "https://conflict.example.test/mcp",
+      headers: { Authorization: "Bearer token" },
+      oauth: {},
+    };
+    writeClient(file, { mcp: { servers: { conflict: entry } } });
+    const report = adoptClient("opencode", options);
+    assert.equal(report.servers[0].action, "malformed");
+    assert.deepEqual(readClient(file).mcp.servers.conflict, entry);
+  });
+});
+
+test("non-OpenCode adapters leave OAuth remote entries unsupported", async () => {
+  await withRoot(async ({ proj, options }) => {
+    const file = writeClient(path.join(proj, ".cursor", "mcp.json"), {
+      mcpServers: {
+        curoauth: {
+          url: "https://oauth.example.test/mcp",
+          oauth: { client_id: "id" },
+        },
+      },
+    });
+    const report = adoptClient("cursor", options);
+    assert.equal(report.servers[0].action, "unsupported");
+    assert.equal(readClient(file).mcpServers.curoauth.oauth.client_id, "id");
   });
 });
 

@@ -233,8 +233,54 @@ const entryCommand = (client: ClientName, raw: Record<string, unknown>): string[
 const isDisabled = (raw: Record<string, unknown>): boolean =>
   raw.enabled === false || raw.disabled === true;
 
-const remoteRequiresOAuth = (client: ClientName, raw: Record<string, unknown>): boolean => {
-  if (client === "opencode") return raw.oauth !== false;
+const OPENCODE_OAUTH_FIELDS: Record<string, string> = {
+  client_id: "client_id",
+  clientId: "client_id",
+  client_secret: "client_secret",
+  clientSecret: "client_secret",
+  scope: "scope",
+  callback_port: "callback_port",
+  callbackPort: "callback_port",
+  redirect_uri: "redirect_uri",
+  redirectUri: "redirect_uri",
+  auth_server_metadata_url: "auth_server_metadata_url",
+  authServerMetadataUrl: "auth_server_metadata_url",
+};
+
+const mapOpenCodeOAuth = (
+  raw: Record<string, unknown>,
+  warnings: string[],
+): Record<string, unknown> | null | string => {
+  if (raw.oauth === undefined) return {};
+  if (raw.oauth === false) return null;
+  if (!raw.oauth || typeof raw.oauth !== "object" || Array.isArray(raw.oauth)) {
+    return "oauth must be an object or false";
+  }
+  const source = raw.oauth as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    const field = OPENCODE_OAUTH_FIELDS[key];
+    if (!field) {
+      warnings.push(`ignored unsupported OpenCode oauth field: ${key}`);
+      continue;
+    }
+    if (field in out) {
+      return `oauth field ${field} is set more than once`;
+    }
+    if ((field === "client_id" || field === "client_secret") && typeof value === "string") {
+      out[field] = translatePlaceholders(value, warnings);
+    } else {
+      out[field] = value;
+    }
+  }
+  return out;
+};
+
+const remoteRequiresUnsupportedOAuth = (
+  client: ClientName,
+  raw: Record<string, unknown>,
+): boolean => {
+  if (client === "opencode") return false;
   return raw.oauth !== undefined && raw.oauth !== false && raw.oauth !== null;
 };
 
@@ -315,16 +361,32 @@ const mapCandidate = (
           warnings,
         };
       }
-      if (remoteRequiresOAuth(client, raw)) {
+      if (remoteRequiresUnsupportedOAuth(client, raw)) {
         return {
           client,
           file,
           key,
           raw,
           status: "unsupported",
-          reason: "OAuth remote entries are unsupported",
+          reason: `OAuth remote entries are unsupported for ${client}`,
           warnings,
         };
+      }
+      let mappedOAuth: Record<string, unknown> | undefined;
+      if (client === "opencode") {
+        const mapped = mapOpenCodeOAuth(raw, warnings);
+        if (typeof mapped === "string") {
+          return {
+            client,
+            file,
+            key,
+            raw,
+            status: "malformed",
+            reason: mapped,
+            warnings,
+          };
+        }
+        mappedOAuth = mapped ?? undefined;
       }
       if (typeof raw.url !== "string" || !raw.url.trim()) {
         return {
@@ -353,6 +415,7 @@ const mapCandidate = (
         headers,
         transport: "http",
         enabled,
+        ...(mappedOAuth === undefined ? {} : { oauth: mappedOAuth }),
       };
     } else {
       if (!command || command.length === 0) {

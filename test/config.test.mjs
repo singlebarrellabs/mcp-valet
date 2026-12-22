@@ -6,6 +6,8 @@ import {
   expandEnvValue,
   expandedEnv,
   expandedHeaders,
+  expandedOAuth,
+  isLoopbackRedirectUri,
   isValidServerName,
   loadConfig,
   parseConfig,
@@ -311,4 +313,97 @@ test("README documented config example parses", () => {
   assert.ok(match, "README must include a ```jsonc config-example block");
   const parsed = parseConfig(match[1]);
   assert.ok(Object.keys(parsed.servers).length >= 2);
+});
+
+test("remote oauth config preserves placeholders and validates fields", () => {
+  const parsed = parseConfig(
+    JSON.stringify({
+      servers: {
+        remote: {
+          url: "https://oauth.example.test/mcp",
+          oauth: {
+            client_id: "{env:CLIENT_ID}",
+            client_secret: "{env:CLIENT_SECRET}",
+            scope: "read write",
+            callback_port: 19876,
+            redirect_uri: "http://127.0.0.1:19876/callback",
+            auth_server_metadata_url: "https://auth.example.test/.well-known/openid-configuration",
+          },
+        },
+        auto: { url: "https://auto.example.test/mcp", oauth: {} },
+      },
+    }),
+  );
+  assert.deepEqual(parsed.servers.remote.oauth, {
+    client_id: "{env:CLIENT_ID}",
+    client_secret: "{env:CLIENT_SECRET}",
+    scope: "read write",
+    callback_port: 19876,
+    redirect_uri: "http://127.0.0.1:19876/callback",
+    auth_server_metadata_url: "https://auth.example.test/.well-known/openid-configuration",
+  });
+  assert.deepEqual(parsed.servers.auto.oauth, {});
+  const expanded = expandedOAuth(parsed.servers.remote, {
+    CLIENT_ID: "id-value",
+    CLIENT_SECRET: "secret-value",
+  });
+  assert.equal(expanded.clientId, "id-value");
+  assert.equal(expanded.clientSecret, "secret-value");
+  assert.equal(expanded.callbackPort, 19876);
+  const other = parseConfig(
+    JSON.stringify({
+      servers: { remote: { url: "https://example.test/mcp", timeoutMs: 5000, oauth: {} } },
+    }),
+  );
+  const plain = parseConfig(
+    JSON.stringify({ servers: { remote: { url: "https://example.test/mcp", timeoutMs: 5000 } } }),
+  );
+  assert.notEqual(serverHash(other.servers.remote), serverHash(plain.servers.remote));
+  const cases = [
+    [{ url: "https://x.test/mcp", oauth: "yes" }, /oauth must be an object/],
+    [{ url: "https://x.test/mcp", oauth: { unknown: "x" } }, /unknown field unknown/],
+    [
+      { url: "https://x.test/mcp", oauth: { client_id: "" } },
+      /client_id must be a non-empty string/,
+    ],
+    [
+      { url: "https://x.test/mcp", oauth: { callback_port: 0 } },
+      /callback_port must be an integer/,
+    ],
+    [
+      { url: "https://x.test/mcp", oauth: { callback_port: 70000 } },
+      /callback_port must be an integer/,
+    ],
+    [
+      { url: "https://x.test/mcp", oauth: { callback_port: 1.5 } },
+      /callback_port must be an integer/,
+    ],
+    [
+      { url: "https://x.test/mcp", oauth: { redirect_uri: "https://x.test/cb" } },
+      /redirect_uri must be a loopback/,
+    ],
+    [
+      { url: "https://x.test/mcp", oauth: { redirect_uri: "http://example.test/cb" } },
+      /redirect_uri must be a loopback/,
+    ],
+    [
+      { url: "https://x.test/mcp", oauth: { auth_server_metadata_url: "http://x.test/meta" } },
+      /auth_server_metadata_url must be an https:\/\/ URL/,
+    ],
+    [
+      { url: "https://x.test/mcp", headers: { authorization: "Bearer x" }, oauth: {} },
+      /cannot be combined with an Authorization header/,
+    ],
+  ];
+  for (const [server, pattern] of cases) {
+    expectCode(
+      () => parseConfig(JSON.stringify({ servers: { remote: server } })),
+      "MCP_CONFIG",
+      pattern,
+    );
+  }
+  assert.equal(isLoopbackRedirectUri("http://localhost:9000/callback"), true);
+  assert.equal(isLoopbackRedirectUri("http://127.0.0.1/cb?x=1"), true);
+  assert.equal(isLoopbackRedirectUri("http://127.0.0.1:1/cb#frag"), false);
+  assert.equal(isLoopbackRedirectUri("http://[::1]:1/cb"), false);
 });

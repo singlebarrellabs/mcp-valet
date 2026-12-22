@@ -151,7 +151,19 @@ export class ValetDaemon {
   }
 
   private addSecrets(config: ServerConfig): void {
-    const maps = config.type === "local" ? [config.env] : [config.headers];
+    const maps =
+      config.type === "local"
+        ? [config.env]
+        : [
+            config.headers,
+            config.oauth
+              ? Object.fromEntries(
+                  Object.entries(config.oauth).filter(
+                    (entry): entry is [string, string] => typeof entry[1] === "string",
+                  ),
+                )
+              : {},
+          ];
     for (const map of maps) {
       for (const value of Object.values(map)) {
         for (const match of value.matchAll(/\{env:([^}]+)\}/g)) {
@@ -183,6 +195,8 @@ export class ValetDaemon {
     let client: UpstreamClient;
     try {
       client = createUpstream(config, {
+        server,
+        onSecret: (value) => this.redactor.add(value),
         canonicalConfigPath: configPath(),
         onToolsChanged: () => this.onToolsChanged(server, hash),
         onExit: () => {
@@ -276,6 +290,11 @@ export class ValetDaemon {
   }
 
   private recordFailure(server: string, config: ServerConfig, hash: string, error: unknown): void {
+    const code = (error as { code?: string })?.code;
+    if (code === "MCP_AUTH_REQUIRED" || code === "MCP_AUTH_STATE" || code === "MCP_AUTH") {
+      this.log(`failure ${server}: ${errorMessage(error)}`);
+      return;
+    }
     const key = this.failureKey(server, hash);
     const state = this.failures.get(key) ?? { failures: 0, parkedUntil: 0 };
     state.failures += 1;
