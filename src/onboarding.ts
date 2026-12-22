@@ -70,7 +70,7 @@ export type ReportServer = {
 export type PlanFile = {
   client: ClientName;
   file: string;
-  topKey: string;
+  entriesPath: string[];
   originalText: string;
   originalRoot: Record<string, unknown>;
   nextRoot: Record<string, unknown>;
@@ -143,10 +143,38 @@ const homeDir = (options: Options): string => options.home ?? os.homedir();
 const projectDir = (options: Options): string => options.cwd ?? process.cwd();
 const canonicalPath = (options: Options): string => options.canonicalConfig ?? configPath();
 
-const adapterTopKey = (client: ClientName): string => {
-  if (client === "opencode") return "mcp";
-  if (client === "vscode") return "servers";
-  return "mcpServers";
+const adapterEntryPath = (client: ClientName): string[] => {
+  if (client === "opencode") return ["mcp", "servers"];
+  if (client === "vscode") return ["servers"];
+  return ["mcpServers"];
+};
+
+const readEntryContainer = (
+  root: Record<string, unknown>,
+  entryPath: string[],
+): Record<string, unknown> | null => {
+  let current: unknown = root;
+  for (const part of entryPath) {
+    if (!current || typeof current !== "object" || Array.isArray(current)) return null;
+    current = (current as Record<string, unknown>)[part];
+  }
+  if (current === undefined) return null;
+  if (!current || typeof current !== "object" || Array.isArray(current)) {
+    throw new ConfigError(`${entryPath.join(".")} must be an object`);
+  }
+  return current as Record<string, unknown>;
+};
+
+const opencodeEntryPath = (root: Record<string, unknown>): string[] => {
+  const mcp = root.mcp;
+  if (mcp === undefined) return ["mcp", "servers"];
+  if (!mcp || typeof mcp !== "object" || Array.isArray(mcp)) {
+    throw new ConfigError("mcp must be an object");
+  }
+  const record = mcp as Record<string, unknown>;
+  if (record.servers !== undefined) return ["mcp", "servers"];
+  const legacyKeys = Object.keys(record).filter((key) => key !== "timeout");
+  return legacyKeys.length > 0 ? ["mcp"] : ["mcp", "servers"];
 };
 
 const adapterFiles = (client: ClientName, options: Options): string[] => {
@@ -364,20 +392,20 @@ const mapCandidate = (
 const readClientFile = (
   client: ClientName,
   file: string,
-): { root: Record<string, unknown>; entries: Record<string, unknown> | null } => {
+): {
+  root: Record<string, unknown>;
+  entries: Record<string, unknown> | null;
+  entryPath: string[];
+} => {
   const text = fs.readFileSync(file, "utf8");
   const parsed = parseJsonc(text, "client config");
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new ConfigError("client config must be an object");
   }
   const root = parsed as Record<string, unknown>;
-  const topKey = adapterTopKey(client);
-  const entriesRaw = root[topKey];
-  if (entriesRaw === undefined) return { root, entries: {} };
-  if (!entriesRaw || typeof entriesRaw !== "object" || Array.isArray(entriesRaw)) {
-    throw new ConfigError(`${topKey} must be an object`);
-  }
-  return { root, entries: entriesRaw as Record<string, unknown> };
+  const entryPath = client === "opencode" ? opencodeEntryPath(root) : adapterEntryPath(client);
+  const entriesRaw = readEntryContainer(root, entryPath);
+  return { root, entries: entriesRaw ?? {}, entryPath };
 };
 
 const scanClient = (
@@ -388,7 +416,7 @@ const scanClient = (
   files: Array<{
     client: ClientName;
     file: string;
-    topKey: string;
+    entryPath: string[];
     originalText: string;
     root: Record<string, unknown>;
     entries: Record<string, unknown> | null;
@@ -398,7 +426,7 @@ const scanClient = (
   const files: Array<{
     client: ClientName;
     file: string;
-    topKey: string;
+    entryPath: string[];
     originalText: string;
     root: Record<string, unknown>;
     entries: Record<string, unknown> | null;
@@ -439,12 +467,14 @@ const scanClient = (
       files.push({
         client,
         file,
-        topKey: adapterTopKey(client),
+        entryPath: loaded.entryPath,
         originalText: fs.readFileSync(file, "utf8"),
         root: loaded.root,
         entries: loaded.entries,
       });
+      const legacyOpenCode = client === "opencode" && loaded.entryPath.length === 1;
       for (const [key, rawValue] of Object.entries(loaded.entries ?? {})) {
+        if (legacyOpenCode && key === "timeout") continue;
         if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) {
           report.servers.push({
             name: key,
@@ -485,7 +515,7 @@ const buildPlan = (
   const scannedFiles: Array<{
     client: ClientName;
     file: string;
-    topKey: string;
+    entryPath: string[];
     originalText: string;
     root: Record<string, unknown>;
     entries: Record<string, unknown> | null;
@@ -567,9 +597,8 @@ const buildPlan = (
   for (const scanned of scannedFiles) {
     const rewriteKeys = rewritesByFile.get(scanned.file) ?? new Set<string>();
     const nextRoot = JSON.parse(JSON.stringify(scanned.root)) as Record<string, unknown>;
-    const top = nextRoot[scanned.topKey];
-    if (rewriteKeys.size > 0 && top && typeof top === "object" && !Array.isArray(top)) {
-      const entries = top as Record<string, unknown>;
+    const entries = readEntryContainer(nextRoot, scanned.entryPath);
+    if (rewriteKeys.size > 0 && entries) {
       for (const key of rewriteKeys) {
         const raw = entries[key];
         if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -580,7 +609,7 @@ const buildPlan = (
     files.push({
       client: scanned.client,
       file: scanned.file,
-      topKey: scanned.topKey,
+      entriesPath: scanned.entryPath,
       originalText: scanned.originalText,
       originalRoot: scanned.root,
       nextRoot,

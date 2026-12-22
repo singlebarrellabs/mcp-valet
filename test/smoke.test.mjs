@@ -105,16 +105,18 @@ test("real client smoke: OpenCode config-load, session MCP registration, and sco
     JSON.stringify(
       {
         mcp: {
-          fixture: {
-            type: "local",
-            command: [process.execPath, MOCK],
-            environment: {
-              MOCK_NAME: "fixture",
-              MOCK_SPAWN_LOG: spawnLog,
-              MOCK_CALL_LOG: callLog,
-              MOCK_PID_FILE: pidFile,
+          servers: {
+            fixture: {
+              type: "local",
+              command: [process.execPath, MOCK],
+              environment: {
+                MOCK_NAME: "fixture",
+                MOCK_SPAWN_LOG: spawnLog,
+                MOCK_CALL_LOG: callLog,
+                MOCK_PID_FILE: pidFile,
+              },
+              idleTimeoutMs: 60000,
             },
-            idleTimeoutMs: 60000,
           },
         },
       },
@@ -127,7 +129,7 @@ test("real client smoke: OpenCode config-load, session MCP registration, and sco
     const adopt = runCliSync(env, ["adopt", "--client", "opencode", "--json"], { cwd: proj });
     assert.equal(adopt.status, 0, adopt.stderr);
     assert.deepEqual(
-      JSON.parse(fs.readFileSync(path.join(proj, "opencode.json"), "utf8")).mcp.fixture,
+      JSON.parse(fs.readFileSync(path.join(proj, "opencode.json"), "utf8")).mcp.servers.fixture,
       {
         type: "local",
         command: ["mcp-valet", "shim", "fixture"],

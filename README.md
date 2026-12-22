@@ -291,7 +291,8 @@ closed if private modes cannot be established.
 Adapters perform file reads only; scanning/dry-run/planning/status/doctor never
 spawn, connect to, or fetch discovered upstreams.
 
-- OpenCode (`opencode`): top-level `mcp`; files are project
+- OpenCode (`opencode`): entries under `mcp.servers`, with legacy flat `mcp`
+  entries read and rewritten in place; files are project
   `opencode.json`/`.jsonc`, `~/.config/opencode/opencode.json`/`.jsonc`, and
   `OPENCODE_CONFIG` if set; entry mapping accepts local `command` array or
   string+`args`, `environment`/`env`, `cwd`, `enabled`, and remote `url`,

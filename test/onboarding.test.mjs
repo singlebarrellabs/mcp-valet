@@ -166,6 +166,56 @@ test("OpenCode adapter maps local/remote entries, disabled state, placeholders, 
   });
 });
 
+test("OpenCode v2 adapter reads and rewrites mcp.servers entries and preserves mcp timeout", async () => {
+  await withRoot(async ({ proj, options }) => {
+    const file = path.join(proj, "opencode.json");
+    const original = {
+      theme: "dark",
+      mcp: {
+        timeout: 30,
+        servers: {
+          v2local: {
+            type: "local",
+            command: ["node", "v2.js"],
+            environment: { TOKEN: "{env:IGNORED}" },
+            cwd: "sub",
+            enabled: false,
+          },
+          v2remote: {
+            type: "remote",
+            url: "https://v2.example.test/mcp",
+            headers: { Authorization: "Bearer {env:API_KEY}" },
+          },
+        },
+      },
+    };
+    writeClient(file, original);
+    const report = adoptClient("opencode", options);
+    assert.equal(report.wrote, true);
+    const canonical = readCanonical(options.canonicalConfig);
+    assert.deepEqual(canonical.servers.v2local.command, ["node", "v2.js"]);
+    assert.equal(canonical.servers.v2local.cwd, path.join(proj, "sub"));
+    assert.equal(canonical.servers.v2local.env.TOKEN, "{env:IGNORED}");
+    assert.equal(canonical.servers.v2local.enabled, false);
+    assert.equal(canonical.servers.v2remote.type, "remote");
+    assert.equal(canonical.servers.v2remote.headers.Authorization, "Bearer {env:API_KEY}");
+    const rewritten = readClient(file);
+    assert.equal(rewritten.theme, "dark");
+    assert.equal(rewritten.mcp.timeout, 30);
+    assert.deepEqual(rewritten.mcp.servers.v2local, {
+      type: "local",
+      command: ["mcp-valet", "shim", "v2local"],
+      enabled: false,
+    });
+    assert.deepEqual(rewritten.mcp.servers.v2remote, {
+      type: "local",
+      command: ["mcp-valet", "shim", "v2remote"],
+    });
+    const rerun = adoptClient("opencode", options);
+    assert.equal(rerun.wrote, false);
+  });
+});
+
 test("Claude Code, Cursor, and VS Code adapters map commands, args, env, cwd, remotes, and unsupported SSE", async () => {
   await withRoot(async ({ proj, options }) => {
     const claude = writeClient(path.join(proj, ".mcp.json"), {
