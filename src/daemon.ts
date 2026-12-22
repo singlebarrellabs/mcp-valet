@@ -40,8 +40,8 @@ import {
 import { getProcessInfo, isPidAlive } from "./process-info.ts";
 import { Semaphore } from "./semaphore.ts";
 import { createUpstream, type UpstreamClient } from "./upstream.ts";
+import { VERSION } from "./version.ts";
 
-export const VERSION = "0.1.0";
 const GATEWAY_TOOL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 type InitAttempt = {

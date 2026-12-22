@@ -13,7 +13,9 @@ import {
   isAlive,
   lineCount,
   mockServer,
+  PACKAGE_VERSION,
   pingRaw,
+  ROOT,
   runCliSync,
   spawnShim,
   startDaemonProcess,
@@ -64,12 +66,12 @@ test("CLI help and errors", async () => {
     }
     const version = runCliSync(env, ["--version"]);
     assert.equal(version.status, 0);
-    assert.equal(version.stdout.trim(), "0.1.0");
+    assert.equal(version.stdout.trim(), PACKAGE_VERSION);
     const shebang = fs.readFileSync(CLI, "utf8").split("\n")[0];
     assert.equal(shebang, "#!/usr/bin/env node");
     const direct = spawnSync(CLI, ["--version"], { env, encoding: "utf8" });
     assert.equal(direct.status, 0, direct.error?.message);
-    assert.equal(direct.stdout.trim(), "0.1.0");
+    assert.equal(direct.stdout.trim(), PACKAGE_VERSION);
 
     // Direct entrypoint works from an install path containing spaces/encoded URL characters.
     const installRoot = tempRoot("mcp-valet space ");
@@ -77,11 +79,16 @@ test("CLI help and errors", async () => {
       const installDir = path.join(installRoot, "install dir");
       fs.mkdirSync(installDir, { recursive: true, mode: 0o700 });
       fs.cpSync(path.dirname(CLI), path.join(installDir, "dist"), { recursive: true });
+      const packageManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+      fs.writeFileSync(
+        path.join(installDir, "package.json"),
+        `${JSON.stringify({ ...packageManifest, version: "9.9.9" })}\n`,
+      );
       const installedCli = path.join(installDir, "dist", "cli.js");
       fs.chmodSync(installedCli, 0o755);
       const viaSpace = spawnSync(installedCli, ["--version"], { env, encoding: "utf8" });
       assert.equal(viaSpace.status, 0, viaSpace.stderr);
-      assert.equal(viaSpace.stdout.trim(), "0.1.0");
+      assert.equal(viaSpace.stdout.trim(), "9.9.9");
     } finally {
       cleanupRoot(installRoot);
     }
