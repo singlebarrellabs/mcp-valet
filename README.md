@@ -66,6 +66,17 @@ means `{ "servers": {} }`. Override with `MCP_VALET_CONFIG`.
       "transport": "http",
       "maxConcurrent": 2
     },
+    // OAuth-gated remote server; run `mcp-valet auth oauth-docs` after adding it.
+    "oauth-docs": {
+      "url": "https://mcp.example.com/oauth",
+      "oauth": {
+        "client_id": "{env:OAUTH_CLIENT_ID}",
+        "client_secret": "{env:OAUTH_CLIENT_SECRET}",
+        "scope": "tools:read",
+        "callback_port": 19876,
+        "redirect_uri": "http://127.0.0.1:19876/callback"
+      }
+    },
     "local-disabled": {
       "command": ["node", "server.js"],
       "enabled": false
@@ -93,6 +104,13 @@ must not contain `__`.
   when `env` is absent; both present is `MCP_CONFIG`.
 - `url`: remote, required; absolute `http://` or `https://` URL.
 - `headers`: remote, default `{}`; string map.
+- `oauth`: remote, optional object enabling OAuth; `{}` means discover the
+  authorization server and register dynamically. Fields: `client_id`,
+  `client_secret` (both accept `{env:NAME}` placeholders), `scope`,
+  `callback_port` (integer 1 through 65535), `redirect_uri` (loopback
+  `http://127.0.0.1` or `http://localhost` URI), and
+  `auth_server_metadata_url` (`https://` URL). Cannot be combined with an
+  `Authorization` header.
 - `transport`: remote, default `"http"`; only `"http"` in this change; `"sse"`
   parses but fails at runtime with `MCP_TRANSPORT`.
 - `idleTimeoutMs`: both, default `300000`; integer >= 0; `0` disables idle stop.
@@ -108,7 +126,8 @@ must not contain `__`.
 ### Environment expansion and redaction
 
 `{env:NAME}` expansion is allowed only in local `env` values and remote
-`headers` values, never in `command`, `cwd`, URLs, server names, or logs.
+`headers` values plus `oauth.client_id` and `oauth.client_secret`, never in
+`command`, `cwd`, URLs, server names, or logs.
 Expansion is single-pass and non-recursive, using the daemon environment
 inherited at daemon start; a missing variable returns `MCP_CONFIG` naming the
 variable. Change ambient environment variables with `mcp-valet shutdown` so the
@@ -123,7 +142,7 @@ values.
 
 The cache key is SHA-256 of `JSON.stringify` of a normalized server object:
 `type`, `command`, `cwd`, sorted `env` entries, `url`, sorted `headers`
-entries, `transport`, then common options (`enabled`,
+entries, `transport`, optional `oauth` fields, then common options (`enabled`,
 `idleTimeoutMs`, `timeoutMs`, `initTimeoutMs`, `maxConcurrent`, `maxQueued`,
 `parkAfterFailures`, `parkedRetryMs`). Defaults are materialized and
 placeholders stay unexpanded. Reordering object keys does not change the hash;
@@ -154,7 +173,8 @@ the first fresh `tools/list` recaptures tools and instructions.
 ## CLI
 
 Run `mcp-valet --help` for the command list. Human-readable output is default;
-`--json` is supported by `status`, `doctor`, `adopt`, and `sync`.
+`--json` is supported by `status`, `doctor`, `adopt`, `sync`, `auth`, and
+`logout`.
 
 - `mcp-valet daemon`: run the daemon in the foreground.
 - `mcp-valet shim [server]`: run a stdio MCP shim (gateway or scoped to one
@@ -171,6 +191,11 @@ Run `mcp-valet --help` for the command list. Human-readable output is default;
   MCP entries; clients: `opencode`, `claude-code`, `cursor`, `vscode`.
 - `mcp-valet sync [--dry-run] [--json]`: import newly added non-stub client
   entries and report conflicts.
+- `mcp-valet auth <server> [--no-browser] [--json]`: authorize an OAuth remote
+  server and store its tokens; prints the authorization URL and opens the system
+  browser unless `--no-browser`.
+- `mcp-valet logout <server> [--json]`: remove stored OAuth tokens and
+  registration for a server.
 
 Status fields include `daemon.{pid,socket,protocol,version,config,stateDir,catalog}`,
 per-server `{enabled,type,cachedTools,catalogFresh,loaded,initialized,inFlight,lastError,failures,parkedUntil}`,
@@ -265,6 +290,14 @@ an upstream is forwarded to connected gateway shims and matching scoped shims.
 - `MCP_TRANSPORT`: spawn/initialize/HTTP/protocol/session error, upstream
   JSON-RPC error, retired other call; counts once per init attempt when a call
   depended on it, counts for a running call, and does not count for cold list.
+- `MCP_AUTH_REQUIRED`: OAuth token missing, stale after config change, or
+  refresh failed; run the named `mcp-valet auth <server>` command. Does not
+  count toward park.
+- `MCP_AUTH`: OAuth discovery, registration, callback, or token endpoint error;
+  does not contain token values or server-supplied error text; does not count
+  toward park.
+- `MCP_AUTH_STATE`: stored OAuth state file malformed or not private; does not
+  count toward park.
 - `MCP_DAEMON_UNAVAILABLE`, `MCP_DAEMON_INCOMPATIBLE`,
   `MCP_DAEMON_UNRESPONSIVE`: daemon launch/version/lock failure; do not count
   toward park.
@@ -274,9 +307,10 @@ an upstream is forwarded to connected gateway shims and matching scoped shims.
 
 Runtime files under the state directory: `valet-v1.sock`, `daemon.lock`,
 `launch.lock`, `onboarding.lock`, `daemon.pid`, `daemon.json`, `runtime.json`,
-`write-journal.json`, `catalog.json`, `daemon.log`, and `backups/`. Directories
-are created `0700`; socket, lock, PID, metadata, runtime metadata, onboarding
-lock, journal, catalog, log, canonical config, and backups are `0600`. The
+`write-journal.json`, `catalog.json`, `oauth/`, `daemon.log`, and `backups/`.
+Directories are created `0700`; socket, lock, PID, metadata, runtime metadata,
+onboarding lock, journal, catalog, OAuth state files, log, canonical config,
+and backups are `0600`. The
 daemon sets `umask(0o077)` before binding, verifies socket/file modes, and fails
 closed if private modes cannot be established.
 
@@ -314,8 +348,12 @@ spawn, connect to, or fetch discovered upstreams.
   `OPENCODE_CONFIG` if set; entry mapping accepts local `command` array or
   string+`args`, `environment`/`env`, `cwd`, `enabled`, and remote `url`,
   `headers`. OpenCode enables OAuth for remote entries unless `oauth` is
-  `false`, so remote entries without `oauth: false` are reported unsupported
-  and left unchanged.
+  `false`; vanilla remote entries without `oauth: false` import `oauth: {}`,
+  and an `oauth` object imports `client_id`, `client_secret`, `scope`,
+  `callback_port`, `redirect_uri`, and `auth_server_metadata_url` (camelCase
+  aliases accepted), keeping `{env:NAME}` placeholders and warning on unknown
+  fields. Other adapters treat OAuth remote entries as unsupported. Client
+  OAuth tokens are never imported; run `mcp-valet auth <server>` after adoption.
 - Claude Code (`claude-code`): top-level `mcpServers`; files are project
   `.mcp.json` and home `~/.claude.json`; entry mapping accepts `command` string
   plus `args` array, `env`, `cwd`, and remote `url`, `headers`.
@@ -338,8 +376,8 @@ spawn, connect to, or fetch discovered upstreams.
   `["mcp-valet","shim","<server>"]` and `<server>` equals the entry key.
   Rerunning adopt reports stubs as already adopted with no writes. Mismatched,
   cyclic, or absolute-path `mcp-valet shim` references are reported invalid,
-  left unchanged, and never imported. Unsupported SSE and OAuth remote entries
-  are reported and untouched.
+  left unchanged, and never imported. Unsupported SSE and non-OpenCode OAuth
+  remote entries are reported and untouched.
 
 ### Adopt and sync workflow
 
@@ -456,8 +494,44 @@ publishing requires npm CLI 11.5.1 or newer and Node 22.14 or newer (npm Docs,
 <https://docs.npmjs.com/trusted-publishers/>). `package.json` carries the
 matching `repository.url` required for publishing from GitHub.
 
+## Remote OAuth
+
+Remote servers with an `oauth` object use the Model Context Protocol (MCP)
+OAuth 2.1 flow (MCP Authorization specification `2026-07-28`, checked
+2026-12-22:
+<https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization>).
+
+- `mcp-valet auth <server>` probes the server without a token, reads the 401
+  `WWW-Authenticate` `resource_metadata` URL and `scope` (or probes the
+  well-known protected resource URLs), loads authorization server metadata
+  from `auth_server_metadata_url` or the RFC 8414 / OpenID Connect well-known
+  URLs in priority order, rejects an issuer mismatch, and uses a pre-registered
+  `client_id` when configured or Dynamic Client Registration (RFC 7591) with
+  `application_type: "native"` otherwise. Discovered metadata and endpoint URLs
+  must be `https://` and reject loopback and private-address literals; DNS names
+  are resolved and every returned address must be public, and the connection is
+  pinned to the validated address.
+- The login flow binds a loopback callback listener, uses Proof Key for Code
+  Exchange (PKCE) with S256, random `state`, the RFC 8707 `resource` parameter,
+  and RFC 9207 `iss` validation, then exchanges the code and stores tokens and
+  the issuer-bound client registration atomically in
+  `<stateDir>/oauth/<server>.json` (`0600` in a `0700` directory). State is
+  bound to the server URL and normalized `oauth` config. Re-running `auth`
+  reuses the stored registration; `logout` removes the file.
+- HTTP upstreams send `Authorization: Bearer`, refresh 60 seconds before expiry
+  or once after HTTP 401, and persist rotated tokens. Missing tokens, stale
+  binding hashes, or failed refresh return `MCP_AUTH_REQUIRED` naming the
+  `auth` command. Tokens and client secrets are never printed, logged, or put
+  in config; pre-registered secrets stay in `{env:}` references and are not
+  copied into the state file.
+- Client ID Metadata Documents (CIMD), token revocation, insufficient-scope
+  step-up re-authorization, headless remote login, and importing another
+  client's tokens are not implemented.
+
 ## Deferred scope
 
-Windows named pipes, OAuth flows, legacy SSE transport, resources/prompts,
-elicitation/sampling, remote wake/tunnels, tool-output caching, container
-sandboxing, and an OpenCode-specific plugin UI are deferred to later changes.
+Windows named pipes, Client ID Metadata Documents (CIMD), OAuth token
+revocation and step-up re-authorization, legacy SSE transport,
+resources/prompts, elicitation/sampling, remote wake/tunnels, tool-output
+caching, container sandboxing, and an OpenCode-specific plugin UI are deferred
+to later changes.

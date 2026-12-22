@@ -23,11 +23,21 @@ export type LocalServerConfig = CommonServerConfig & {
   env: Record<string, string>;
 };
 
+export type OAuthConfig = {
+  client_id?: string;
+  client_secret?: string;
+  scope?: string;
+  callback_port?: number;
+  redirect_uri?: string;
+  auth_server_metadata_url?: string;
+};
+
 export type RemoteServerConfig = CommonServerConfig & {
   type: "remote";
   url: string;
   headers: Record<string, string>;
   transport: "http" | "sse";
+  oauth?: OAuthConfig;
 };
 
 export type ServerConfig = LocalServerConfig | RemoteServerConfig;
@@ -59,7 +69,85 @@ const COMMON_DEFAULTS = {
 
 const COMMON_KEYS = new Set(Object.keys(COMMON_DEFAULTS));
 const LOCAL_KEYS = new Set([...COMMON_KEYS, "type", "command", "cwd", "env", "environment"]);
-const REMOTE_KEYS = new Set([...COMMON_KEYS, "type", "url", "headers", "transport"]);
+const REMOTE_KEYS = new Set([...COMMON_KEYS, "type", "url", "headers", "transport", "oauth"]);
+const OAUTH_KEYS = new Set([
+  "client_id",
+  "client_secret",
+  "scope",
+  "callback_port",
+  "redirect_uri",
+  "auth_server_metadata_url",
+]);
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost"]);
+
+export const isLoopbackRedirectUri = (value: string): boolean => {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === "http:" &&
+    LOOPBACK_HOSTS.has(parsed.hostname) &&
+    !parsed.username &&
+    !parsed.password &&
+    !parsed.hash
+  );
+};
+
+export const hasAuthorizationHeader = (headers: Record<string, string>): boolean =>
+  Object.keys(headers).some((key) => key.toLowerCase() === "authorization");
+
+const normalizeOAuth = (server: string, value: unknown): OAuthConfig => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ConfigError(`server ${server}: oauth must be an object`);
+  }
+  const raw = value as Record<string, unknown>;
+  assertKnownKeys(server, raw, OAUTH_KEYS);
+  const out: OAuthConfig = {};
+  const stringField = (field: keyof OAuthConfig, requiredNonEmpty: boolean): void => {
+    const entry = raw[field];
+    if (entry === undefined) return;
+    if (typeof entry !== "string" || (requiredNonEmpty && entry.trim() === "")) {
+      throw new ConfigError(`server ${server}: oauth.${field} must be a non-empty string`);
+    }
+    (out as Record<string, unknown>)[field] = entry;
+  };
+  stringField("client_id", true);
+  stringField("client_secret", true);
+  stringField("scope", false);
+  stringField("redirect_uri", true);
+  stringField("auth_server_metadata_url", true);
+  if (raw.callback_port !== undefined) {
+    if (
+      typeof raw.callback_port !== "number" ||
+      !Number.isInteger(raw.callback_port) ||
+      raw.callback_port < 1 ||
+      raw.callback_port > 65535
+    ) {
+      throw new ConfigError(`server ${server}: oauth.callback_port must be an integer 1-65535`);
+    }
+    out.callback_port = raw.callback_port;
+  }
+  if (out.redirect_uri !== undefined && !isLoopbackRedirectUri(out.redirect_uri)) {
+    throw new ConfigError(`server ${server}: oauth.redirect_uri must be a loopback http:// URL`);
+  }
+  if (out.auth_server_metadata_url !== undefined) {
+    let parsed: URL;
+    try {
+      parsed = new URL(out.auth_server_metadata_url);
+    } catch {
+      throw new ConfigError(`server ${server}: oauth.auth_server_metadata_url is invalid`);
+    }
+    if (parsed.protocol !== "https:") {
+      throw new ConfigError(
+        `server ${server}: oauth.auth_server_metadata_url must be an https:// URL`,
+      );
+    }
+  }
+  return out;
+};
 
 const assertKnownKeys = (
   server: string,
@@ -192,12 +280,20 @@ const normalizeServer = (server: string, rawValue: unknown): ServerConfig => {
     if (raw.transport !== undefined && raw.transport !== "http" && raw.transport !== "sse") {
       throw new ConfigError(`server ${server}: transport must be http or sse`);
     }
+    const headers = stringMap(server, "headers", raw.headers);
+    const oauth = raw.oauth === undefined ? undefined : normalizeOAuth(server, raw.oauth);
+    if (oauth && hasAuthorizationHeader(headers)) {
+      throw new ConfigError(
+        `server ${server}: oauth cannot be combined with an Authorization header`,
+      );
+    }
     return {
       type: "remote",
       ...normalizeCommon(server, raw),
       url: raw.url,
-      headers: stringMap(server, "headers", raw.headers),
+      headers,
       transport: (raw.transport as "http" | "sse" | undefined) ?? "http",
+      ...(oauth === undefined ? {} : { oauth }),
     };
   }
   assertKnownKeys(server, raw, LOCAL_KEYS);
@@ -279,7 +375,27 @@ export const canonicalServerObject = (config: ServerConfig): Record<string, unkn
     const headers = Object.fromEntries(
       Object.entries(config.headers).sort(([a], [b]) => a.localeCompare(b)),
     );
-    return { type: "remote", url: config.url, headers, transport: config.transport, ...common };
+    const out: Record<string, unknown> = {
+      type: "remote",
+      url: config.url,
+      headers,
+      transport: config.transport,
+      ...common,
+    };
+    if (config.oauth !== undefined) {
+      const oauth: Record<string, unknown> = {};
+      if (config.oauth.client_id !== undefined) oauth.client_id = config.oauth.client_id;
+      if (config.oauth.client_secret !== undefined)
+        oauth.client_secret = config.oauth.client_secret;
+      if (config.oauth.scope !== undefined) oauth.scope = config.oauth.scope;
+      if (config.oauth.callback_port !== undefined)
+        oauth.callback_port = config.oauth.callback_port;
+      if (config.oauth.redirect_uri !== undefined) oauth.redirect_uri = config.oauth.redirect_uri;
+      if (config.oauth.auth_server_metadata_url !== undefined)
+        oauth.auth_server_metadata_url = config.oauth.auth_server_metadata_url;
+      out.oauth = oauth;
+    }
+    return out;
   }
   const env = Object.fromEntries(Object.entries(config.env).sort(([a], [b]) => a.localeCompare(b)));
   return { type: "local", command: config.command, cwd: config.cwd, env, ...common };
@@ -315,6 +431,44 @@ export const expandedHeaders = (
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(config.headers)) out[key] = expandEnvValue(value, env);
   return out;
+};
+
+export type ExpandedOAuthConfig = {
+  clientId?: string;
+  clientSecret?: string;
+  scope?: string;
+  callbackPort?: number;
+  redirectUri?: string;
+  authServerMetadataUrl?: string;
+};
+
+export const expandedOAuth = (
+  config: RemoteServerConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): ExpandedOAuthConfig | undefined => {
+  if (!config.oauth) return undefined;
+  const out: ExpandedOAuthConfig = {};
+  if (config.oauth.client_id !== undefined) {
+    out.clientId = expandEnvValue(config.oauth.client_id, env);
+  }
+  if (config.oauth.client_secret !== undefined) {
+    out.clientSecret = expandEnvValue(config.oauth.client_secret, env);
+  }
+  if (config.oauth.scope !== undefined) out.scope = config.oauth.scope;
+  if (config.oauth.callback_port !== undefined) out.callbackPort = config.oauth.callback_port;
+  if (config.oauth.redirect_uri !== undefined) out.redirectUri = config.oauth.redirect_uri;
+  if (config.oauth.auth_server_metadata_url !== undefined) {
+    out.authServerMetadataUrl = config.oauth.auth_server_metadata_url;
+  }
+  return out;
+};
+
+export const oauthBindingHash = (config: RemoteServerConfig): string | null => {
+  if (!config.oauth) return null;
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify({ url: config.url, oauth: canonicalServerObject(config).oauth }))
+    .digest("hex");
 };
 
 export const resolveCwd = (

@@ -11,6 +11,8 @@ import {
 } from "./config.ts";
 import { ConfigError, ValetError } from "./errors.ts";
 import { usableInstructions } from "./instruction-limits.ts";
+import type { BearerTokenSource } from "./oauth.ts";
+import { OAuthClient } from "./oauth.ts";
 import { VERSION } from "./version.ts";
 
 export type UpstreamCallOptions = { signal?: AbortSignal };
@@ -378,14 +380,22 @@ export class HttpUpstream implements UpstreamClient {
   private initializationReset = false;
   private instructionsValue: string | undefined;
   private readonly onServerRequest?: (method: string, id: unknown) => void;
+  private readonly auth?: BearerTokenSource;
+  private readonly onSecret?: (value: string) => void;
 
   constructor(
     config: RemoteServerConfig,
-    options: { onServerRequest?: (method: string, id: unknown) => void } = {},
+    options: {
+      onServerRequest?: (method: string, id: unknown) => void;
+      auth?: BearerTokenSource;
+      onSecret?: (value: string) => void;
+    } = {},
   ) {
     this.config = config;
     this.headers = expandedHeaders(config);
     this.onServerRequest = options.onServerRequest;
+    this.auth = options.auth;
+    this.onSecret = options.onSecret;
   }
 
   get alive(): boolean {
@@ -448,70 +458,87 @@ export class HttpUpstream implements UpstreamClient {
     options?: UpstreamCallOptions,
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": this.negotiatedVersion,
-      ...this.headers,
-    };
-    if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
     const signal = options?.signal;
-    try {
-      const response = await fetch(this.config.url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ jsonrpc: "2.0", ...payload }),
-        signal,
-        redirect: "error",
-      });
-      const sid = response.headers.get("mcp-session-id");
-      if (sid) this.sessionId = sid;
-      if ((response.status === 400 || response.status === 404) && this.sessionId) {
-        this.sessionId = null;
-        this.negotiatedVersion = "2025-11-25";
-        this.initializationReset = true;
+    let retriedAuth = false;
+    for (;;) {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": this.negotiatedVersion,
+        ...this.headers,
+      };
+      if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
+      if (this.auth) {
+        const token = await this.auth.getBearerToken(retriedAuth, signal);
+        this.onSecret?.(token);
+        headers.Authorization = `Bearer ${token}`;
       }
-      if (!response.ok && response.status !== 202) {
-        const body = await readLimitedBody(response, 64 * 1024).catch(() => "");
-        throw new ValetError(
-          "MCP_TRANSPORT",
-          `MCP HTTP ${response.status}${body ? `: ${body.slice(0, 500)}` : ""}`,
+      try {
+        const response = await fetch(this.config.url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", ...payload }),
+          signal,
+          redirect: "error",
+        });
+        if (response.status === 401 && this.auth && !retriedAuth) {
+          retriedAuth = true;
+          try {
+            await response.body?.cancel();
+          } catch {
+            /* ignore */
+          }
+          continue;
+        }
+        const sid = response.headers.get("mcp-session-id");
+        if (sid) this.sessionId = sid;
+        if ((response.status === 400 || response.status === 404) && this.sessionId) {
+          this.sessionId = null;
+          this.negotiatedVersion = "2025-11-25";
+          this.initializationReset = true;
+        }
+        if (!response.ok && response.status !== 202) {
+          const body = await readLimitedBody(response, 64 * 1024).catch(() => "");
+          throw new ValetError(
+            "MCP_TRANSPORT",
+            `MCP HTTP ${response.status}${body ? `: ${body.slice(0, 500)}` : ""}`,
+          );
+        }
+        const contentLength = Number(response.headers.get("content-length") ?? 0);
+        if (contentLength > MAX_BODY_BYTES) {
+          try {
+            await response.body?.cancel();
+          } catch {
+            /* ignore */
+          }
+          throw new ValetError("MCP_TRANSPORT", "upstream response exceeds 16 MiB limit");
+        }
+        const text = await readLimitedBody(response, MAX_BODY_BYTES);
+        if (!text.trim()) return undefined;
+        const messages = this.parseMessages(text);
+        for (const message of messages) {
+          if (message.method !== undefined && message.id != null) {
+            // Server-initiated requests have no channel in this client transport; log and ignore.
+            this.onServerRequest?.(String(message.method), message.id);
+          }
+        }
+        if (notification) return undefined;
+        const match = messages.find(
+          (message) => message.method === undefined && message.id === payload.id,
         );
-      }
-      const contentLength = Number(response.headers.get("content-length") ?? 0);
-      if (contentLength > MAX_BODY_BYTES) {
-        try {
-          await response.body?.cancel();
-        } catch {
-          /* ignore */
+        if (!match) {
+          throw new ValetError("MCP_TRANSPORT", "upstream response did not include matching id");
         }
-        throw new ValetError("MCP_TRANSPORT", "upstream response exceeds 16 MiB limit");
-      }
-      const text = await readLimitedBody(response, MAX_BODY_BYTES);
-      if (!text.trim()) return undefined;
-      const messages = this.parseMessages(text);
-      for (const message of messages) {
-        if (message.method !== undefined && message.id != null) {
-          // Server-initiated requests have no channel in this client transport; log and ignore.
-          this.onServerRequest?.(String(message.method), message.id);
+        if (match.error) {
+          throw new ValetError("MCP_TRANSPORT", `upstream error: ${JSON.stringify(match.error)}`);
         }
+        return match.result;
+      } catch (error) {
+        if (!signal?.aborted && !(error instanceof ValetError)) {
+          this.failure = error as Error;
+        }
+        throw error;
       }
-      if (notification) return undefined;
-      const match = messages.find(
-        (message) => message.method === undefined && message.id === payload.id,
-      );
-      if (!match) {
-        throw new ValetError("MCP_TRANSPORT", "upstream response did not include matching id");
-      }
-      if (match.error) {
-        throw new ValetError("MCP_TRANSPORT", `upstream error: ${JSON.stringify(match.error)}`);
-      }
-      return match.result;
-    } catch (error) {
-      if (!signal?.aborted && !(error instanceof ValetError)) {
-        this.failure = error as Error;
-      }
-      throw error;
     }
   }
 
@@ -570,17 +597,29 @@ export class HttpUpstream implements UpstreamClient {
 export const createUpstream = (
   config: ServerConfig,
   options: {
+    server?: string;
     canonicalConfigPath?: string;
     onToolsChanged?: () => void;
     onExit?: () => void;
     onServerRequest?: (method: string, id: unknown) => void;
+    auth?: BearerTokenSource;
+    onSecret?: (value: string) => void;
   } = {},
 ): UpstreamClient => {
   if (config.type === "remote") {
     if (config.transport === "sse") {
       throw new ValetError("MCP_TRANSPORT", "legacy SSE transport is not implemented yet");
     }
-    return new HttpUpstream(config, { onServerRequest: options.onServerRequest });
+    const auth =
+      options.auth ??
+      (config.oauth
+        ? new OAuthClient(options.server ?? "", config, { onSecret: options.onSecret })
+        : undefined);
+    return new HttpUpstream(config, {
+      onServerRequest: options.onServerRequest,
+      auth,
+      onSecret: options.onSecret,
+    });
   }
   return new StdioUpstream(config, {
     canonicalConfigPath: options.canonicalConfigPath,
