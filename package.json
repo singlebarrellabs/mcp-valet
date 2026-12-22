@@ -4,6 +4,14 @@
   "description": "Cross-client lazy MCP gateway with a shared daemon and stdio shim",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/singlebarrellabs/mcp-valet.git"
+  },
+  "homepage": "https://github.com/singlebarrellabs/mcp-valet#readme",
+  "bugs": {
+    "url": "https://github.com/singlebarrellabs/mcp-valet/issues"
+  },
   "engines": {
     "node": ">=22"
   },
