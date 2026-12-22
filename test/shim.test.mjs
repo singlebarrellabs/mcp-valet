@@ -11,6 +11,7 @@ import {
   isAlive,
   lineCount,
   mockServer,
+  PACKAGE_VERSION,
   pingRaw,
   spawnShim,
   tempRoot,
@@ -72,7 +73,7 @@ test("shim local protocol matrix works without starting daemon or upstream", asy
         const init = await shim.initialize("2025-11-25");
         assert.equal(init.protocolVersion, "2025-11-25");
         assert.deepEqual(init.capabilities, { tools: { listChanged: true } });
-        assert.deepEqual(init.serverInfo, { name: "mcp-valet", version: "0.1.0" });
+        assert.deepEqual(init.serverInfo, { name: "mcp-valet", version: PACKAGE_VERSION });
         const ping = await shim.request("ping");
         assert.deepEqual(ping, {});
         // Unsupported requested version falls back to 2025-11-25.
@@ -150,7 +151,10 @@ test("shim local protocol matrix works without starting daemon or upstream", asy
       const scoped = spawnShim(env, ["alpha"]);
       try {
         const init = await scoped.initialize();
-        assert.deepEqual(init.serverInfo, { name: "mcp-valet:alpha", version: "0.1.0" });
+        assert.deepEqual(init.serverInfo, {
+          name: "mcp-valet:alpha",
+          version: PACKAGE_VERSION,
+        });
       } finally {
         await scoped.close();
       }

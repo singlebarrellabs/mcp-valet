@@ -17,6 +17,7 @@ import {
   lineCount,
   MOCK,
   mockServer,
+  PACKAGE_VERSION,
   pingRaw,
   readJson,
   runCliSync,
@@ -137,7 +138,7 @@ test("daemon creates private runtime files, binds only a Unix socket, and remove
     try {
       const ping = await daemon.waitForReady();
       assert.equal(ping.protocol, 1);
-      assert.equal(ping.version, "0.1.0");
+      assert.equal(ping.version, PACKAGE_VERSION);
       assert.equal(ping.pid, daemon.child.pid);
       const state = path.join(root, "state");
       assert.equal(fs.statSync(state).mode & 0o777, 0o700);

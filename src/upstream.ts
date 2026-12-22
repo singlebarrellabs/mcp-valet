@@ -10,6 +10,7 @@ import {
   type ToolDef,
 } from "./config.ts";
 import { ConfigError, ValetError } from "./errors.ts";
+import { VERSION } from "./version.ts";
 
 export type UpstreamCallOptions = { signal?: AbortSignal };
 
@@ -233,7 +234,7 @@ export class StdioUpstream implements UpstreamClient {
       {
         protocolVersion: "2025-11-25",
         capabilities: {},
-        clientInfo: { name: "mcp-valet", version: "0.1.0" },
+        clientInfo: { name: "mcp-valet", version: VERSION },
       },
       false,
       options,
@@ -507,7 +508,7 @@ export class HttpUpstream implements UpstreamClient {
         params: {
           protocolVersion: "2025-11-25",
           capabilities: {},
-          clientInfo: { name: "mcp-valet", version: "0.1.0" },
+          clientInfo: { name: "mcp-valet", version: VERSION },
         },
       },
       false,

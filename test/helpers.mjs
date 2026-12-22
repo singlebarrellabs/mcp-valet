@@ -5,6 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+export const PACKAGE_VERSION = JSON.parse(
+  fs.readFileSync(path.join(ROOT, "package.json"), "utf8"),
+).version;
 export const CLI = path.join(ROOT, "dist", "cli.js");
 export const MOCK = path.join(ROOT, "test", "fixtures", "mock-mcp.mjs");
 export const SDK_STDIO = path.join(ROOT, "test", "fixtures", "sdk-stdio.mjs");

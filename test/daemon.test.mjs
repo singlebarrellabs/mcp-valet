@@ -13,6 +13,7 @@ import {
   isAlive,
   lineCount,
   mockServer,
+  PACKAGE_VERSION,
   readJson,
   runCliSync,
   sleep,
@@ -101,7 +102,10 @@ test("shim initialize is local and does not start daemon; cold list caches and l
         const init = await shim.initialize("2025-06-18");
         assert.equal(init.protocolVersion, "2025-06-18");
         assert.deepEqual(init.capabilities, { tools: { listChanged: true } });
-        assert.deepEqual(init.serverInfo, { name: "mcp-valet:alpha", version: "0.1.0" });
+        assert.deepEqual(init.serverInfo, {
+          name: "mcp-valet:alpha",
+          version: PACKAGE_VERSION,
+        });
         await sleep(200);
         assert.equal(fs.existsSync(path.join(root, "state", "valet-v1.sock")), false);
         assert.equal(lineCount(spawnLog), 0);
@@ -191,7 +195,7 @@ test("gateway mode namespaces tools, omits collisions and invalid names, reports
       const gateway = spawnShim(env);
       try {
         const init = await gateway.initialize();
-        assert.deepEqual(init.serverInfo, { name: "mcp-valet", version: "0.1.0" });
+        assert.deepEqual(init.serverInfo, { name: "mcp-valet", version: PACKAGE_VERSION });
         const list = await gateway.list();
         const names = list.tools.map((tool) => tool.name);
         assert.ok(names.includes("alpha__echo"));
@@ -951,7 +955,7 @@ test("status and doctor report fields and flag insecure permissions", async () =
         const status = await daemonRequest(env, { op: "status" });
         assert.equal(typeof status.daemon.pid, "number");
         assert.equal(status.daemon.protocol, 1);
-        assert.equal(status.daemon.version, "0.1.0");
+        assert.equal(status.daemon.version, PACKAGE_VERSION);
         assert.equal(status.daemon.socket, env.MCP_VALET_SOCKET);
         const server = status.servers.alpha;
         assert.equal(server.enabled, true);

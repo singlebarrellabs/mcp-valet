@@ -1,8 +1,8 @@
 import readline from "node:readline";
-import { VERSION } from "./daemon.ts";
 import { connectDaemon } from "./daemon-control.ts";
 import type { DaemonClient } from "./daemon-ipc.ts";
 import { errorMessage } from "./errors.ts";
+import { VERSION } from "./version.ts";
 
 const SUPPORTED_VERSIONS = new Set(["2025-11-25", "2025-06-18"]);
 

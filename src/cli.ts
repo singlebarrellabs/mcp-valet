@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { loadCatalog, saveCatalog } from "./catalog.ts";
 import { isValidServerName, SERVER_NAME_PATTERN } from "./config.ts";
-import { runDaemon, VERSION } from "./daemon.ts";
+import { runDaemon } from "./daemon.ts";
 import { PROTOCOL_VERSION, pingDaemon } from "./daemon-control.ts";
 import { DaemonClient } from "./daemon-ipc.ts";
 import { errorMessage, ValetError } from "./errors.ts";
@@ -17,6 +17,7 @@ import {
 } from "./onboarding.ts";
 import { socketPath } from "./paths.ts";
 import { runShim } from "./shim.ts";
+import { VERSION } from "./version.ts";
 
 const USAGE = `mcp-valet ${VERSION}
 
