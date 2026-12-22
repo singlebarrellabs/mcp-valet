@@ -233,6 +233,11 @@ const entryCommand = (client: ClientName, raw: Record<string, unknown>): string[
 const isDisabled = (raw: Record<string, unknown>): boolean =>
   raw.enabled === false || raw.disabled === true;
 
+const remoteRequiresOAuth = (client: ClientName, raw: Record<string, unknown>): boolean => {
+  if (client === "opencode") return raw.oauth !== false;
+  return raw.oauth !== undefined && raw.oauth !== false && raw.oauth !== null;
+};
+
 const rewriteEntry = (
   client: ClientName,
   key: string,
@@ -310,7 +315,7 @@ const mapCandidate = (
           warnings,
         };
       }
-      if (raw.oauth !== undefined && raw.oauth !== false && raw.oauth !== null) {
+      if (remoteRequiresOAuth(client, raw)) {
         return {
           client,
           file,
