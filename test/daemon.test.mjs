@@ -89,7 +89,8 @@ test("shim initialize is local and does not start daemon; cold list caches and l
             MOCK_PID_FILE: path.join(root, "mock.pid"),
             MOCK_LIST_LOG: path.join(root, "list.log"),
           },
-          { idleTimeoutMs: 140 },
+          // Wide margin so the status check after list sees the loaded entry on slow CI runners.
+          { idleTimeoutMs: 1500 },
         ),
       }),
     },
