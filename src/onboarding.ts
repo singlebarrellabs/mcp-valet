@@ -310,6 +310,17 @@ const mapCandidate = (
           warnings,
         };
       }
+      if (raw.oauth !== undefined && raw.oauth !== false && raw.oauth !== null) {
+        return {
+          client,
+          file,
+          key,
+          raw,
+          status: "unsupported",
+          reason: "OAuth remote entries are unsupported",
+          warnings,
+        };
+      }
       if (typeof raw.url !== "string" || !raw.url.trim()) {
         return {
           client,

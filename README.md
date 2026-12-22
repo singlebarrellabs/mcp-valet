@@ -319,8 +319,8 @@ spawn, connect to, or fetch discovered upstreams.
   `["mcp-valet","shim","<server>"]` and `<server>` equals the entry key.
   Rerunning adopt reports stubs as already adopted with no writes. Mismatched,
   cyclic, or absolute-path `mcp-valet shim` references are reported invalid,
-  left unchanged, and never imported. Unsupported transports (SSE) are reported
-  and untouched.
+  left unchanged, and never imported. Unsupported SSE and OAuth remote entries
+  are reported and untouched.
 
 ### Adopt and sync workflow
 
@@ -352,7 +352,8 @@ spawn, connect to, or fetch discovered upstreams.
    different definitions are `MCP_CONFLICT`.
 
 Client entries are rewritten in place preserving entry key, unrelated
-top-level fields, and enabled/disabled state. Remote entries become scoped
+top-level fields, and enabled/disabled state. Rewriting a JSONC client file
+normalizes its formatting and drops comments. Remote entries become scoped
 local shims while canonical config keeps URL/headers. Adopted definitions are
 self-contained in canonical config, so deleting or moving the source client
 config does not prevent the daemon from starting the server.

@@ -216,6 +216,43 @@ test("OpenCode v2 adapter reads and rewrites mcp.servers entries and preserves m
   });
 });
 
+test("OAuth remote entries are reported unsupported and left unchanged while oauth:false is adopted", async () => {
+  await withRoot(async ({ proj, options }) => {
+    const file = path.join(proj, "opencode.json");
+    const original = {
+      mcp: {
+        servers: {
+          plain: {
+            type: "remote",
+            url: "https://plain.example.test/mcp",
+            oauth: false,
+            headers: { Authorization: "Bearer {env:TOKEN}" },
+          },
+          oauthRemote: {
+            type: "remote",
+            url: "https://oauth.example.test/mcp",
+            oauth: { client_id: "{env:CLIENT_ID}", scope: "read" },
+          },
+        },
+      },
+    };
+    writeClient(file, original);
+    const report = adoptClient("opencode", options);
+    const byName = new Map(report.servers.map((server) => [server.name, server]));
+    assert.equal(byName.get("plain").action, "add");
+    assert.equal(byName.get("oauthRemote").action, "unsupported");
+    const canonical = readCanonical(options.canonicalConfig);
+    assert.equal(canonical.servers.plain.type, "remote");
+    assert.equal(canonical.servers.oauthRemote, undefined);
+    const rewritten = readClient(file);
+    assert.deepEqual(rewritten.mcp.servers.plain, {
+      type: "local",
+      command: ["mcp-valet", "shim", "plain"],
+    });
+    assert.deepEqual(rewritten.mcp.servers.oauthRemote, original.mcp.servers.oauthRemote);
+  });
+});
+
 test("Claude Code, Cursor, and VS Code adapters map commands, args, env, cwd, remotes, and unsupported SSE", async () => {
   await withRoot(async ({ proj, options }) => {
     const claude = writeClient(path.join(proj, ".mcp.json"), {
