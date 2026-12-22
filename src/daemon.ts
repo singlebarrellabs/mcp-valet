@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import net from "node:net";
-import { type Catalog, loadCatalog, saveCatalog } from "./catalog.ts";
+import {
+  type Catalog,
+  type CatalogEntry,
+  emptyCatalog,
+  loadCatalog,
+  saveCatalog,
+} from "./catalog.ts";
 import {
   expandEnvValue,
   loadConfig,
@@ -491,20 +497,29 @@ export class ValetDaemon {
   ): Promise<ToolDef[]> {
     const cached = this.catalog.servers[server];
     if (!force && cached?.hash === hash) return cached.tools;
-    const tools = await this.runWithEntry(
+    const result = await this.runWithEntry(
       server,
       config,
       hash,
       "list",
       "tools/list",
       async (entry, signal) => {
-        return entry.client.listTools({ signal });
+        return {
+          tools: await entry.client.listTools({ signal }),
+          instructions: entry.client.instructions,
+        };
       },
     );
-    this.catalog.servers[server] = { hash, tools, updatedAt: Date.now() };
+    const catalogEntry: CatalogEntry = {
+      hash,
+      tools: result.tools,
+      updatedAt: Date.now(),
+    };
+    if (result.instructions !== undefined) catalogEntry.instructions = result.instructions;
+    this.catalog.servers[server] = catalogEntry;
     saveCatalog(this.catalog);
-    this.log(`catalog ${server} (${tools.length} tools)`);
-    return tools;
+    this.log(`catalog ${server} (${result.tools.length} tools)`);
+    return result.tools;
   }
 
   private buildGateway(config: ValetConfig, lists: Map<string, ToolDef[]>): GatewayBuild {
@@ -720,7 +735,7 @@ export class ValetDaemon {
     }
     if (op === "refresh") {
       if (request.server) delete this.catalog.servers[request.server];
-      else this.catalog = { version: 1, servers: {} };
+      else this.catalog = emptyCatalog();
       saveCatalog(this.catalog);
       return { ok: true };
     }

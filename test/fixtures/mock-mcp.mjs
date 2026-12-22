@@ -115,6 +115,7 @@ const handleInitialize = (id) => {
       capabilities: { tools: { listChanged: true } },
       serverInfo: { name, version: "1.0.0" },
     };
+    if (typeof env.MOCK_INSTRUCTIONS === "string") response.instructions = env.MOCK_INSTRUCTIONS;
     if (protocolVersion === undefined) delete response.protocolVersion;
     result(id, response);
   };
