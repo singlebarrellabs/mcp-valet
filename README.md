@@ -395,6 +395,44 @@ as verified startup behavior.
 - Daemon handoff failures: check `daemon.json` identity fields and remove stale
   runtime files only after verifying the recorded process is dead.
 
+## Releases (maintainers)
+
+Publishing runs from GitHub Actions with npm trusted publishing (OpenID Connect
+or OIDC) and no `NPM_TOKEN` secret. A merge to `main` that changes shipping
+files (`src/**`, shipping `package.json` fields, `README.md`, `LICENSE`)
+publishes the next patch to `latest` with provenance, then pushes a `vX.Y.Z`
+tag and a GitHub release. The next version is the higher of the newest stable
+tag and the registry `latest`, plus a patch; an intentional minor or major bump
+in `package.json` is published as-is. Dev-only changes (`test/**`,
+`package-lock.json`, `package.json` version and inert dev dependencies, or an
+overrides block with no runtime dependencies) release nothing.
+
+The `beta` dist-tag is advanced by three triggers:
+
+- a push to a non-draft PR in this repository (including the ready-for-review
+  transition), as `<version>-beta.<run_number>`
+- a `vX.Y.Z-beta.N` tag push, which publishes that exact version with a
+  prerelease GitHub release
+- a manual run of **Actions → CI → Run workflow** on `main`, as the next
+  `-beta.N`
+
+`beta` therefore tracks whichever build ran last, not `main`. Use `latest` for
+anything you rely on.
+
+npm trusted publishing cannot bootstrap a new package name. For the first
+publish, run `npm login` and `npm publish --access public` interactively from a
+clean `main` checkout, then configure the trusted publisher at
+`npmjs.com/package/mcp-valet/access` with repository
+`singlebarrellabs/mcp-valet`, workflow name `ci.yml`, and **Allow npm publish**
+ticked (new configurations allow staged publishing by default). npm validates
+the calling workflow's filename, and an existing trusted publisher connection
+cannot be edited, only deleted and recreated. A new configuration expires if it
+does not complete its first successful publish within two days; trusted
+publishing requires npm CLI 11.5.1 or newer and Node 22.14 or newer (npm Docs,
+"Trusted publishing for npm packages", checked 2026-12-21:
+<https://docs.npmjs.com/trusted-publishers/>). `package.json` carries the
+matching `repository.url` required for publishing from GitHub.
+
 ## Deferred scope
 
 Windows named pipes, OAuth flows, legacy SSE transport, resources/prompts,
