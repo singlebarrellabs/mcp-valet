@@ -524,13 +524,17 @@ OAuth 2.1 flow (MCP Authorization specification `2026-07-28`, checked
 <https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization>).
 
 - `mcp-valet auth <server>` probes the server without a token, reads the 401
-  `WWW-Authenticate` `resource_metadata` URL and `scope` (or probes the
-  well-known protected resource URLs), loads authorization server metadata
+  `WWW-Authenticate` `resource_metadata` URL and `scope`, and falls back to the
+  well-known protected resource URLs on a 401 without that header or a 403
+  rejection; it then loads authorization server metadata
   from `auth_server_metadata_url` or the RFC 8414 / OpenID Connect well-known
   URLs in priority order, rejects an issuer mismatch, and uses a pre-registered
   `client_id` when configured or Dynamic Client Registration (RFC 7591) with
-  `application_type: "native"` otherwise. Discovered metadata and endpoint URLs
-  must be `https://` and reject loopback and private-address literals; DNS names
+  `application_type: "native"` otherwise. Token requests use
+  `client_secret_post` when advertised, otherwise HTTP Basic
+  `client_secret_basic` (the RFC 8414 default when metadata omits the method
+  list). Discovered metadata and endpoint URLs must be `https://` and reject
+  loopback and private-address literals; DNS names
   are resolved and every returned address must be public, and the connection is
   pinned to the validated address.
 - The login flow binds a loopback callback listener when the redirect URI is

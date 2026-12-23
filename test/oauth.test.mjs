@@ -17,6 +17,7 @@ import {
   OAuthClient,
   oauthLogin,
   oauthLogout,
+  refreshOAuthTokens,
   saveOAuthState,
 } from "../dist/oauth.js";
 import { createUpstream, HttpUpstream } from "../dist/upstream.js";
@@ -106,6 +107,14 @@ const startOAuthFixture = async (options = {}) => {
       state.mcpRequests.push({ headers: req.headers, body, auth: req.headers.authorization });
       const expected = `Bearer ${state.accessToken}`;
       if (req.headers.authorization !== expected) {
+        if (options.probeStatus === 403 && req.headers.authorization === undefined) {
+          res.writeHead(403, {
+            "content-type": "text/html",
+            "www-authenticate": `Bearer resource_metadata="${base}/.well-known/wrong-resource"`,
+          });
+          res.end("<h1>Access Denied</h1>");
+          return;
+        }
         const headers = { "content-type": "application/json" };
         if (!options.omitHeader) {
           headers["www-authenticate"] =
@@ -138,7 +147,11 @@ const startOAuthFixture = async (options = {}) => {
       json(res, 200, { jsonrpc: "2.0", id: body.id, result });
       return;
     }
-    if (req.method === "GET" && url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+    if (
+      !options.omitResourceMetadata &&
+      req.method === "GET" &&
+      url.pathname === "/.well-known/oauth-protected-resource/mcp"
+    ) {
       json(res, 200, {
         resource: `${base}/mcp`,
         authorization_servers: [base],
@@ -181,7 +194,9 @@ const startOAuthFixture = async (options = {}) => {
         client_id: id,
         redirect_uris: body.redirect_uris,
         token_endpoint_auth_method: body.token_endpoint_auth_method,
-        ...(body.token_endpoint_auth_method === "client_secret_post" || options.registrationSecret
+        ...(body.token_endpoint_auth_method === "client_secret_post" ||
+        body.token_endpoint_auth_method === "client_secret_basic" ||
+        options.registrationSecret
           ? { client_secret: "dcr-secret" }
           : {}),
       });
@@ -194,8 +209,29 @@ const startOAuthFixture = async (options = {}) => {
       return;
     }
     if (req.method === "POST" && url.pathname === "/token") {
-      const params = Object.fromEntries(new URLSearchParams(raw));
-      state.tokenRequests.push(params);
+      const bodyParams = Object.fromEntries(new URLSearchParams(raw));
+      const authorization = req.headers.authorization;
+      const params = { ...bodyParams };
+      let basicClientId;
+      let basicClientSecret;
+      if (typeof authorization === "string" && authorization.startsWith("Basic ")) {
+        const decoded = Buffer.from(authorization.slice("Basic ".length), "base64").toString(
+          "utf8",
+        );
+        const separator = decoded.indexOf(":");
+        if (separator > 0) {
+          const decode = (value) => decodeURIComponent(value.replace(/\+/g, "%20"));
+          params.client_id = decode(decoded.slice(0, separator));
+          params.client_secret = decode(decoded.slice(separator + 1));
+          basicClientId = params.client_id;
+          basicClientSecret = params.client_secret;
+        }
+      }
+      state.tokenRequests.push({
+        ...bodyParams,
+        authorization,
+        ...(basicClientId !== undefined ? { basicClientId, basicClientSecret } : {}),
+      });
       if (options.tokenDelayMs) await sleep(options.tokenDelayMs);
       if (options.tokenErrorEcho) {
         json(res, 400, { error: `invalid_grant ${options.tokenErrorEcho}` });
@@ -362,6 +398,57 @@ test("OAuth discovery falls back to well-known protected resource metadata", asy
   } finally {
     await fixture.close();
   }
+});
+
+test("OAuth discovery falls back to well-known metadata on an unauthenticated 403", async () => {
+  const fixture = await startOAuthFixture({ probeStatus: 403 });
+  try {
+    const discovered = await discoverOAuth(remoteConfig(fixture.url, {}), {
+      allowInsecureLoopback: true,
+    });
+    assert.equal(discovered.issuer, fixture.base);
+    assert.equal(discovered.resource, `${fixture.base}/mcp`);
+    assert.equal(discovered.scope, "read-mcp write");
+  } finally {
+    await fixture.close();
+  }
+  const missing = await startOAuthFixture({ probeStatus: 403, omitResourceMetadata: true });
+  try {
+    await assert.rejects(
+      () => discoverOAuth(remoteConfig(missing.url, {}), { allowInsecureLoopback: true }),
+      (error) =>
+        error instanceof ValetError && /HTTP 403 before authentication/.test(error.message),
+    );
+  } finally {
+    await missing.close();
+  }
+});
+
+test("client_secret_basic form-encodes credentials in the Authorization header", async () => {
+  await withState(async () => {
+    const fixture = await startOAuthFixture({ supportedMethods: ["client_secret_basic"] });
+    try {
+      const config = remoteConfig(fixture.url, {
+        client_id: "client id:+&%",
+        client_secret: "sec ret:+/=&%",
+      });
+      await oauthLogin("encoded-basic", config, {
+        allowInsecureLoopback: true,
+        openBrowser: (url) => void fixture.completeAuthorization(url),
+      });
+      const request = fixture.state.tokenRequests[0];
+      assert.equal(
+        request.authorization,
+        `Basic ${Buffer.from("client+id%3A%2B%26%25:sec+ret%3A%2B%2F%3D%26%25").toString("base64")}`,
+      );
+      assert.equal(request.client_id, undefined);
+      assert.equal(request.client_secret, undefined);
+      assert.equal(request.basicClientId, "client id:+&%");
+      assert.equal(request.basicClientSecret, "sec ret:+/=&%");
+    } finally {
+      await fixture.close();
+    }
+  });
 });
 
 test("oauth login registers dynamically, validates PKCE, stores private tokens, and reuses registration", async () => {
@@ -935,14 +1022,65 @@ test("oauth auth method metadata defaults deny unsupported methods and DCR uses 
     try {
       // Metadata with the field omitted behaves like the RFC 8414 client_secret_basic default.
       const config = remoteConfig(omitted.url, { client_id: "id", client_secret: "secret" });
-      await assert.rejects(
-        () => oauthLogin("omitted", config, { allowInsecureLoopback: true, openBrowser: () => {} }),
-        (error) =>
-          error instanceof ValetError &&
-          /does not support token endpoint auth method client_secret_post/.test(error.message),
-      );
+      await oauthLogin("omitted", config, {
+        allowInsecureLoopback: true,
+        openBrowser: (url) => void omitted.completeAuthorization(url),
+      });
+      const basic = `Basic ${Buffer.from("id:secret").toString("base64")}`;
+      assert.equal(omitted.state.tokenRequests[0].authorization, basic);
+      assert.equal(omitted.state.tokenRequests[0].client_secret, undefined);
+      const storedBasic = loadOAuthState("omitted", config);
+      assert.equal(storedBasic.client.tokenEndpointAuthMethod, "client_secret_basic");
+      saveOAuthState("omitted", {
+        ...storedBasic,
+        tokens: { ...storedBasic.tokens, expiresAt: Date.now() - 1000 },
+      });
+      const refreshed = await refreshOAuthTokens("omitted", config, {
+        allowInsecureLoopback: true,
+      });
+      assert.equal(refreshed.accessToken, "access-3");
+      assert.equal(omitted.state.tokenRequests[1].grant_type, "refresh_token");
+      assert.equal(omitted.state.tokenRequests[1].authorization, basic);
+      assert.equal(omitted.state.tokenRequests[1].client_secret, undefined);
     } finally {
       await omitted.close();
+    }
+    const basicOnly = await startOAuthFixture({ supportedMethods: ["client_secret_basic"] });
+    try {
+      const config = remoteConfig(basicOnly.url, {});
+      await oauthLogin("dcr-basic", config, {
+        allowInsecureLoopback: true,
+        openBrowser: (url) => void basicOnly.completeAuthorization(url),
+      });
+      assert.equal(
+        basicOnly.state.registrations[0].token_endpoint_auth_method,
+        "client_secret_basic",
+      );
+      assert.equal(
+        basicOnly.state.tokenRequests[0].authorization,
+        `Basic ${Buffer.from("dyn-1:dcr-secret").toString("base64")}`,
+      );
+      assert.equal(basicOnly.state.tokenRequests[0].client_secret, undefined);
+      assert.equal(basicOnly.state.tokenRequests[0].basicClientSecret, "dcr-secret");
+      const storedBasic = loadOAuthState("dcr-basic", config);
+      assert.equal(storedBasic.client.tokenEndpointAuthMethod, "client_secret_basic");
+      assert.equal(storedBasic.client.clientSecret, "dcr-secret");
+      saveOAuthState("dcr-basic", {
+        ...storedBasic,
+        tokens: { ...storedBasic.tokens, expiresAt: Date.now() - 1000 },
+      });
+      const refreshedBasic = await refreshOAuthTokens("dcr-basic", config, {
+        allowInsecureLoopback: true,
+      });
+      assert.equal(refreshedBasic.accessToken, "access-3");
+      assert.equal(basicOnly.state.tokenRequests[1].grant_type, "refresh_token");
+      assert.equal(
+        basicOnly.state.tokenRequests[1].authorization,
+        `Basic ${Buffer.from("dyn-1:dcr-secret").toString("base64")}`,
+      );
+      assert.equal(basicOnly.state.tokenRequests[1].client_secret, undefined);
+    } finally {
+      await basicOnly.close();
     }
     const confidential = await startOAuthFixture({
       supportedMethods: ["client_secret_basic", "client_secret_post"],
