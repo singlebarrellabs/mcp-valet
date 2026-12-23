@@ -118,10 +118,24 @@ must not contain `__`.
   timeout; covers only the MCP request, not queue or init wait.
 - `initTimeoutMs`: both, default `60000`; integer >= 1; watchdog for one shared
   initialization attempt.
-- `maxConcurrent`: both, default `1`; integer >= 1.
+- `maxConcurrent`: both, default `4`; integer >= 1.
 - `maxQueued`: both, default `16`; integer >= 0.
 - `parkAfterFailures`: both, default `3`; integer >= 0; `0` disables parking.
 - `parkedRetryMs`: both, default `300000`; integer >= 0.
+- `maxLifetimeMs`: both, default `0` (disabled); integer 0 through 2147483647; a running entry
+  is retired after this age once in-flight calls finish, and the next call starts a fresh entry.
+- `maxRetries`: both, default `1`; integer >= 0; retryable transport failures (process
+  spawn errors that occur before an upstream starts) retry up to this count; timeouts,
+  upstream JSON-RPC errors, and remote HTTP failures are never retried because a side-effecting
+  call may already have run.
+- `retryBackoffMs`: both, default `200`; integer 0 through 2147483647; exponential backoff
+  base between retries.
+- `sanitizeResults`: both, default `true`; removes Unicode tag characters (`U+E0000` through
+  `U+E007F`) from tool result strings and object keys before returning them.
+- `toolInclude`: optional non-empty array of glob patterns (`*`, `?`); when set, only matching
+  tools are listed and callable.
+- `toolExclude`: optional non-empty array of glob patterns; matching tools are hidden and
+  rejected unless `toolInclude` also matches the tool name.
 
 ### Environment expansion and redaction
 
@@ -144,9 +158,11 @@ The cache key is SHA-256 of `JSON.stringify` of a normalized server object:
 `type`, `command`, `cwd`, sorted `env` entries, `url`, sorted `headers`
 entries, `transport`, optional `oauth` fields, then common options (`enabled`,
 `idleTimeoutMs`, `timeoutMs`, `initTimeoutMs`, `maxConcurrent`, `maxQueued`,
-`parkAfterFailures`, `parkedRetryMs`). Defaults are materialized and
-placeholders stay unexpanded. Reordering object keys does not change the hash;
-changing config or env lines does.
+`parkAfterFailures`, `parkedRetryMs`, `maxLifetimeMs`, `maxRetries`,
+`retryBackoffMs`, `sanitizeResults`, optional `toolInclude`, optional
+`toolExclude`). Defaults are materialized and placeholders stay unexpanded.
+Reordering object keys does not change the hash; changing config or env lines
+does.
 
 ### Path resolution
 
@@ -222,8 +238,8 @@ returns `2025-11-25`. Scoped shims report `serverInfo.name` as
 - `ping`: local empty result `{}`.
 - `notifications/*`: accepted and ignored; no response.
 - `tools/list`: forwarded to daemon; `{tools}` returned.
-- `tools/call`: forwarded to daemon; upstream result returned unchanged,
-  including `isError: true`.
+- `tools/call`: forwarded to daemon; the result returns with Unicode tag characters removed
+  unless `sanitizeResults: false`; `isError: true` passes through as a normal result.
 - Other requests: JSON-RPC `-32601` without starting an upstream.
 - Malformed JSON: `-32700`.
 - Invalid request object: `-32600`.

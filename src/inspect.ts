@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { type Catalog, loadCatalog } from "./catalog.ts";
-import { loadConfig, serverHash, type ValetConfig } from "./config.ts";
+import { filterTools, loadConfig, serverHash, type ValetConfig } from "./config.ts";
 import {
   PROTOCOL_VERSION,
   readJson,
@@ -93,7 +93,7 @@ export const offlineStatus = (): StatusReport => {
     if (serverConfig.enabled === false) continue;
     const cached = catalog.servers[name];
     if (!cached || cached.hash !== serverHash(serverConfig)) continue;
-    for (const tool of cached.tools) {
+    for (const tool of filterTools(cached.tools, serverConfig)) {
       const generated = `${name}__${tool.name}`;
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(generated)) {
         issues.push({
