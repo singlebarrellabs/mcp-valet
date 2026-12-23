@@ -5,7 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { ValetError } from "../dist/errors.js";
-import { createUpstream, HttpUpstream, StdioUpstream } from "../dist/upstream.js";
+import { HttpUpstream, StdioUpstream } from "../dist/upstream.js";
 import {
   cleanupRoot,
   isAlive,
@@ -636,7 +636,10 @@ test("Streamable HTTP abort does not poison client, and server requests are dete
     }
   });
   const upstream = new HttpUpstream(remoteConfig(server.url), {
-    onServerRequest: (method, id) => serverRequests.push({ method, id }),
+    onServerRequest: async (method, id) => {
+      serverRequests.push({ method, id });
+      throw new Error("unsupported client request");
+    },
   });
   try {
     await upstream.initialize();
@@ -651,16 +654,6 @@ test("Streamable HTTP abort does not poison client, and server requests are dete
   } finally {
     await server.close();
   }
-});
-
-test("legacy SSE transport is rejected with MCP_TRANSPORT", () => {
-  assert.throws(
-    () => createUpstream(remoteConfig("https://example.test/sse", {}, { transport: "sse" })),
-    (error) =>
-      error instanceof ValetError &&
-      error.code === "MCP_TRANSPORT" &&
-      /legacy SSE/i.test(error.message),
-  );
 });
 
 test("official SDK stdio fixture interoperability", async () => {

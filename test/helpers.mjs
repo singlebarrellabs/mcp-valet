@@ -204,6 +204,26 @@ export const spawnShim = (env, args = [], options = {}) => {
   const allLines = [];
 
   const dispatch = (message) => {
+    if (message && message.method !== undefined && message.id !== undefined) {
+      const reply = (body) => {
+        try {
+          child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...body }) + "\n");
+        } catch {
+          /* child gone */
+        }
+      };
+      if (typeof options.onServerRequest !== "function") {
+        reply({ error: { code: -32601, message: "test client does not handle server requests" } });
+        return;
+      }
+      Promise.resolve()
+        .then(() => options.onServerRequest(message))
+        .then((result) => reply({ result: result ?? {} }))
+        .catch((error) =>
+          reply({ error: { code: -32603, message: String(error?.message ?? error) } }),
+        );
+      return;
+    }
     if (message && message.id !== undefined && message.id !== null && pending.has(message.id)) {
       const waiter = pending.get(message.id);
       pending.delete(message.id);
@@ -271,7 +291,7 @@ export const spawnShim = (env, args = [], options = {}) => {
         pending.set(id, { resolve, reject, timer });
         write({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) });
       }),
-    initialize: (protocolVersion = "2025-11-25") =>
+    initialize: (protocolVersion = "2025-11-25", capabilities = {}) =>
       new Promise((resolve, reject) => {
         const id = nextId++;
         const timer = setTimeout(() => {
@@ -285,7 +305,7 @@ export const spawnShim = (env, args = [], options = {}) => {
           method: "initialize",
           params: {
             protocolVersion,
-            capabilities: {},
+            capabilities,
             clientInfo: { name: "test-client", version: "1.0.0" },
           },
         });

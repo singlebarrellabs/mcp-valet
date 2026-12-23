@@ -80,6 +80,20 @@ type FailureState = {
   parkedUntil: number;
 };
 
+type CallContext = {
+  server: string;
+  socket: net.Socket | null;
+  elicitation: boolean;
+};
+
+type ClientRequest = {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  cleanup: () => void;
+  socket: net.Socket | null;
+  context?: CallContext;
+};
+
 type GatewayIssue = {
   server: string;
   tool?: string;
@@ -112,6 +126,9 @@ export class ValetDaemon {
   private readonly failures = new Map<string, FailureState>();
   private readonly lastErrors = new Map<string, string>();
   private readonly connections = new Set<net.Socket>();
+  private readonly callContexts: CallContext[] = [];
+  private readonly clientRequests = new Map<number, ClientRequest>();
+  private nextClientRequestId = 1;
   private readonly redactor = new SecretRedactor();
   private catalog: Catalog = loadCatalog();
   private server: net.Server | null = null;
@@ -219,9 +236,7 @@ export class ValetDaemon {
         onExit: () => {
           if (entry?.client.pid) runtimeRemove(server, key, entry.client.pid);
         },
-        onServerRequest: (method, id) => {
-          this.log(`ignored server request ${server} method=${method} id=${String(id)}`);
-        },
+        onServerRequest: (method, _id, params) => this.forwardServerRequest(server, method, params),
       });
     } catch (error) {
       throw this.redactError(error);
@@ -495,6 +510,7 @@ export class ValetDaemon {
     kind: "call" | "list",
     opName: string,
     fn: (entry: Entry, signal: AbortSignal) => Promise<T>,
+    context?: CallContext,
   ): Promise<T> {
     while (true) {
       if (this.shuttingDown) {
@@ -503,8 +519,13 @@ export class ValetDaemon {
       const entry = this.getEntry(server, config, hash);
       const release = await entry.semaphore.acquire();
       entry.inFlight += 1;
+      let registered = false;
       try {
         if (entry.retired) continue;
+        if (context) {
+          this.callContexts.push(context);
+          registered = true;
+        }
         try {
           await this.ensureInitialized(entry, kind);
         } catch (error) {
@@ -564,6 +585,11 @@ export class ValetDaemon {
         else this.lastErrors.delete(entry.key);
         return value as T;
       } finally {
+        if (registered && context) {
+          const index = this.callContexts.lastIndexOf(context);
+          if (index >= 0) this.callContexts.splice(index, 1);
+          this.cleanupContextRequests(context);
+        }
         entry.inFlight -= 1;
         release();
         this.scheduleExpiredLifetime(entry);
@@ -715,6 +741,7 @@ export class ValetDaemon {
     args: unknown,
     config: ServerConfig,
     hash: string,
+    context?: CallContext,
   ): Promise<unknown> {
     const attempts = Math.max(0, config.maxRetries);
     const parked = this.failures.get(this.failureKey(server, hash))?.parkedUntil ?? 0;
@@ -735,6 +762,7 @@ export class ValetDaemon {
           async (entry, signal) => {
             return entry.client.callTool(tool, args, { signal });
           },
+          context,
         );
         return config.sanitizeResults ? sanitizeToolResult(result) : result;
       } catch (error) {
@@ -829,7 +857,94 @@ export class ValetDaemon {
     return { ok: checks.every((check) => check.ok), checks, status: this.status() };
   }
 
-  private async handleRequest(request: DaemonRequest): Promise<unknown> {
+  private rpcError(code: number, message: string): Error & { rpcCode: number } {
+    const error = new ValetError("MCP_BAD_REQUEST", this.redactor.redact(message)) as ValetError & {
+      rpcCode: number;
+    };
+    error.rpcCode = code;
+    return error;
+  }
+
+  private async forwardServerRequest(
+    server: string,
+    method: string,
+    params: unknown,
+  ): Promise<unknown> {
+    if (method !== "elicitation/create") {
+      throw this.rpcError(-32601, `mcp-valet does not support server request method ${method}`);
+    }
+    const mode =
+      params && typeof params === "object" && !Array.isArray(params)
+        ? (params as Record<string, unknown>).mode
+        : undefined;
+    if (mode !== undefined && mode !== "form") {
+      throw this.rpcError(-32601, `mcp-valet does not support elicitation mode ${String(mode)}`);
+    }
+    const contexts = [...this.callContexts].filter(
+      (item) => item.server === server && item.socket && !item.socket.destroyed,
+    );
+    if (contexts.length !== 1) {
+      throw this.rpcError(-32601, "elicitation requires a single active call for the server");
+    }
+    const context = contexts[0];
+    const socket = context.socket;
+    if (!socket) {
+      throw this.rpcError(-32601, "elicitation requires a single active call for the server");
+    }
+    if (!context.elicitation) {
+      throw this.rpcError(-32601, "connected client does not support elicitation");
+    }
+    const id = this.nextClientRequestId++;
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const waiter = this.clientRequests.get(id);
+        if (!waiter) return;
+        this.clientRequests.delete(id);
+        waiter.cleanup();
+        waiter.reject(new ValetError("MCP_TIMEOUT", "elicitation request timed out"));
+      }, 300_000);
+      timer.unref?.();
+      this.clientRequests.set(id, {
+        resolve,
+        reject,
+        cleanup: () => clearTimeout(timer),
+        socket,
+        context,
+      });
+      try {
+        socket.write(JSON.stringify({ type: "request", id, method, params }) + "\n");
+      } catch (error) {
+        const waiter = this.clientRequests.get(id);
+        if (waiter) {
+          this.clientRequests.delete(id);
+          waiter.cleanup();
+        }
+        reject(error as Error);
+      }
+    });
+  }
+
+  private cleanupContextRequests(context: CallContext): void {
+    for (const [id, waiter] of [...this.clientRequests.entries()]) {
+      if (waiter.context !== context) continue;
+      this.clientRequests.delete(id);
+      waiter.cleanup();
+      waiter.reject(
+        new ValetError("MCP_TIMEOUT", "tool call ended before the client answered elicitation"),
+      );
+    }
+  }
+
+  private cleanupSocketRequests(socket: net.Socket): void {
+    for (const [id, waiter] of [...this.clientRequests.entries()]) {
+      if (waiter.socket !== socket) continue;
+      this.clientRequests.delete(id);
+      waiter.cleanup();
+      waiter.reject(new ValetError("MCP_DAEMON_UNAVAILABLE", "client disconnected"));
+    }
+  }
+
+  private async handleRequest(request: DaemonRequest, socket?: net.Socket): Promise<unknown> {
     const op = String(request.op ?? "");
     if (op === "ping") {
       return { ok: true, protocol: PROTOCOL_VERSION, version: VERSION, pid: process.pid };
@@ -877,12 +992,31 @@ export class ValetDaemon {
         );
       }
       const hash = serverHash(resolved.config);
+      const capabilities = request.clientCapabilities;
+      const elicitCap =
+        capabilities && typeof capabilities === "object"
+          ? (capabilities as Record<string, unknown>).elicitation
+          : undefined;
+      const elicitation = Boolean(
+        elicitCap &&
+          typeof elicitCap === "object" &&
+          !Array.isArray(elicitCap) &&
+          Object.hasOwn(elicitCap, "form") &&
+          (elicitCap as Record<string, unknown>).form !== null &&
+          typeof (elicitCap as Record<string, unknown>).form === "object",
+      );
+      const context: CallContext = {
+        server: resolved.server,
+        socket: socket ?? null,
+        elicitation,
+      };
       const result = await this.callTool(
         resolved.server,
         resolved.actualTool,
         request.arguments,
         resolved.config,
         hash,
+        context,
       );
       return { result };
     }
@@ -909,13 +1043,34 @@ export class ValetDaemon {
         const line = buffer.slice(0, cut).trim();
         buffer = buffer.slice(cut + 1);
         if (!line) continue;
-        let request: DaemonRequest;
+        let request: DaemonRequest & {
+          type?: string;
+          error?: { message?: unknown };
+          result?: unknown;
+        };
         try {
-          request = JSON.parse(line) as DaemonRequest;
+          request = JSON.parse(line) as typeof request;
         } catch {
           continue;
         }
-        void this.handleRequest(request).then(
+        if (request.type === "response") {
+          const waiter = this.clientRequests.get(Number(request.id));
+          if (!waiter || waiter.socket !== socket) continue;
+          this.clientRequests.delete(Number(request.id));
+          waiter.cleanup();
+          if (request.error) {
+            waiter.reject(
+              new ValetError(
+                "MCP_TRANSPORT",
+                this.redactor.redact(String(request.error.message ?? "client request failed")),
+              ),
+            );
+          } else {
+            waiter.resolve(request.result);
+          }
+          continue;
+        }
+        void this.handleRequest(request, socket).then(
           (result) => this.writeResponse(socket, { id: request.id, result }),
           (error) => {
             const wrapped = this.redactError(error);
@@ -927,8 +1082,14 @@ export class ValetDaemon {
         );
       }
     });
-    socket.on("close", () => this.connections.delete(socket));
-    socket.on("error", () => this.connections.delete(socket));
+    socket.on("close", () => {
+      this.connections.delete(socket);
+      this.cleanupSocketRequests(socket);
+    });
+    socket.on("error", () => {
+      this.connections.delete(socket);
+      this.cleanupSocketRequests(socket);
+    });
   }
 
   async start(): Promise<void> {

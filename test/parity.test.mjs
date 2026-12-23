@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { parseConfig, toolAllowed } from "../dist/config.js";
@@ -331,6 +332,334 @@ test("upstream JSON-RPC tool error is not retried", async () => {
     );
     const calls = readText(path.join(valet.root, "calls.log")).trim().split("\n");
     assert.equal(calls.filter(Boolean).length, 1);
+  } finally {
+    await valet.stop();
+  }
+});
+
+test("legacy SSE upstream connects, lists, and calls tools", async () => {
+  let stream = null;
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/sse") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      stream = res;
+      res.write("event: endpoint\ndata: /messages\n\n");
+      return;
+    }
+    if (req.method === "POST" && req.url === "/messages") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        const message = JSON.parse(body);
+        res.writeHead(202).end();
+        if (message.id === undefined) return;
+        let result;
+        if (message.method === "initialize") {
+          result = {
+            protocolVersion: "2024-11-05",
+            capabilities: { tools: {} },
+            serverInfo: { name: "sse", version: "1" },
+          };
+        } else if (message.method === "tools/list") {
+          result = { tools: [{ name: "echo", inputSchema: { type: "object" } }] };
+        } else {
+          result = {
+            content: [{ type: "text", text: String(message.params?.arguments?.text ?? "") }],
+          };
+        }
+        stream?.write(
+          `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n\n`,
+        );
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.on("connection", (socket) => sockets.add(socket));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}/sse`;
+  const valet = await startValet({
+    remote: { url, transport: "sse", timeoutMs: 5000, parkAfterFailures: 0 },
+  });
+  try {
+    const listed = await daemonRequest(valet.env, { op: "listTools", server: "remote" });
+    assert.deepEqual(
+      listed.tools.map((tool) => tool.name),
+      ["echo"],
+    );
+    const called = await daemonRequest(valet.env, {
+      op: "callTool",
+      server: "remote",
+      tool: "echo",
+      arguments: { text: "hello-sse" },
+    });
+    assert.equal(called.result.content[0].text, "hello-sse");
+  } finally {
+    await valet.stop();
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("cross-origin SSE endpoint is rejected", async () => {
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/sse") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("event: endpoint\ndata: https://evil.example/messages\n\n");
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.on("connection", (socket) => sockets.add(socket));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const valet = await startValet({
+    remote: {
+      url: `http://127.0.0.1:${server.address().port}/sse`,
+      transport: "sse",
+      timeoutMs: 3000,
+      parkAfterFailures: 0,
+    },
+  });
+  try {
+    await assert.rejects(
+      () => daemonRequest(valet.env, { op: "listTools", server: "remote" }),
+      (error) => error.code === "MCP_TRANSPORT",
+    );
+  } finally {
+    await valet.stop();
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("legacy SSE relays elicitation with params and propagates refusal code", async () => {
+  let stream = null;
+  const pendingElicitations = new Map();
+  let nextElicitationId = 7000;
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/sse") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      stream = res;
+      res.write("event: endpoint\ndata: /messages\n\n");
+      return;
+    }
+    if (req.method === "POST" && req.url === "/messages") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        const message = JSON.parse(body);
+        res.writeHead(202).end();
+        if (message.method === undefined && message.id != null) {
+          const toolCallId = pendingElicitations.get(message.id);
+          if (toolCallId === undefined) return;
+          pendingElicitations.delete(message.id);
+          const payload = message.error ? { error: message.error } : { result: message.result };
+          stream?.write(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: "2.0",
+              id: toolCallId,
+              result: { content: [{ type: "text", text: JSON.stringify(payload) }] },
+            })}\n\n`,
+          );
+          return;
+        }
+        if (message.method === "initialize") {
+          stream?.write(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                protocolVersion: "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: "sse", version: "1" },
+              },
+            })}\n\n`,
+          );
+          return;
+        }
+        if (message.method === "tools/list") {
+          stream?.write(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { tools: [{ name: "elicit", inputSchema: { type: "object" } }] },
+            })}\n\n`,
+          );
+          return;
+        }
+        if (message.method === "tools/call") {
+          const elicitId = nextElicitationId++;
+          pendingElicitations.set(elicitId, message.id);
+          stream?.write(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: "2.0",
+              id: elicitId,
+              method: "elicitation/create",
+              params: {
+                message: "SSE confirm?",
+                requestedSchema: {
+                  type: "object",
+                  properties: { answer: { type: "string" } },
+                  required: ["answer"],
+                },
+              },
+            })}\n\n`,
+          );
+        }
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.on("connection", (socket) => sockets.add(socket));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const valet = await startValet({
+    remote: {
+      url: `http://127.0.0.1:${server.address().port}/sse`,
+      transport: "sse",
+      timeoutMs: 5000,
+      parkAfterFailures: 0,
+    },
+  });
+  try {
+    const seen = [];
+    const shim = spawnShim(valet.env, ["remote"], {
+      onServerRequest: (message) => {
+        seen.push(message);
+        return { action: "accept", content: { answer: "sse-yes" } };
+      },
+    });
+    try {
+      await shim.initialize("2025-11-25", { elicitation: { form: {} } });
+      const called = await shim.call("elicit", {});
+      const payload = JSON.parse(called.content[0].text);
+      assert.equal(payload.result.action, "accept");
+      assert.equal(payload.result.content.answer, "sse-yes");
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].params.message, "SSE confirm?");
+      assert.equal(seen[0].params.requestedSchema.required[0], "answer");
+    } finally {
+      await shim.close();
+    }
+    const plain = spawnShim(valet.env, ["remote"]);
+    try {
+      await plain.initialize();
+      const refused = await plain.call("elicit", {});
+      const payload = JSON.parse(refused.content[0].text);
+      assert.equal(payload.error.code, -32601);
+    } finally {
+      await plain.close();
+    }
+  } finally {
+    await valet.stop();
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("legacy SSE event data over the stream cap fails", async () => {
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/sse") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("event: endpoint\ndata: /messages\n\n");
+      const chunk = `data: ${"x".repeat(1024 * 1024)}\n`;
+      for (let i = 0; i < 17; i += 1) res.write(chunk);
+      return;
+    }
+    res.writeHead(202).end();
+  });
+  server.on("connection", (socket) => sockets.add(socket));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const valet = await startValet({
+    remote: {
+      url: `http://127.0.0.1:${server.address().port}/sse`,
+      transport: "sse",
+      timeoutMs: 5000,
+      parkAfterFailures: 0,
+    },
+  });
+  try {
+    await assert.rejects(
+      () => daemonRequest(valet.env, { op: "listTools", server: "remote" }),
+      (error) => error.code === "MCP_TRANSPORT",
+    );
+  } finally {
+    await valet.stop();
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("elicitation requests relay to a supporting client and fail for others", async () => {
+  const valet = await startValet({
+    alpha: mockServer({ MOCK_ELICIT: "1" }, { parkAfterFailures: 0 }),
+  });
+  try {
+    const seen = [];
+    const shim = spawnShim(valet.env, ["alpha"], {
+      onServerRequest: (message) => {
+        seen.push(message);
+        return { action: "accept", content: { answer: "yes" } };
+      },
+    });
+    try {
+      await shim.initialize("2025-11-25", { elicitation: { form: {} } });
+      const called = await shim.call("elicit", {});
+      const payload = JSON.parse(called.content[0].text);
+      assert.equal(payload.result.action, "accept");
+      assert.equal(payload.result.content.answer, "yes");
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].method, "elicitation/create");
+      assert.equal(seen[0].params.message, "Confirm action?");
+    } finally {
+      await shim.close();
+    }
+    const plain = spawnShim(valet.env, ["alpha"]);
+    try {
+      await plain.initialize();
+      const refused = await plain.call("elicit", {});
+      const payload = JSON.parse(refused.content[0].text);
+      assert.equal(payload.error.code, -32601);
+      assert.match(payload.error.message, /does not support elicitation/);
+    } finally {
+      await plain.close();
+    }
+  } finally {
+    await valet.stop();
+  }
+});
+
+test("elicitation is refused while another call is active on the server", async () => {
+  const valet = await startValet({
+    alpha: mockServer({ MOCK_ELICIT: "1" }, { parkAfterFailures: 0, maxConcurrent: 4 }),
+  });
+  try {
+    const supporting = spawnShim(valet.env, ["alpha"], {
+      onServerRequest: () => ({ action: "accept", content: { answer: "yes" } }),
+    });
+    const plain = spawnShim(valet.env, ["alpha"]);
+    try {
+      await supporting.initialize("2025-11-25", { elicitation: { form: {} } });
+      await plain.initialize();
+      const slow = supporting.call("slow", { ms: 500 });
+      await sleep(100);
+      const refused = await plain.call("elicit", {});
+      const payload = JSON.parse(refused.content[0].text);
+      assert.equal(payload.error.code, -32601);
+      assert.match(payload.error.message, /single active call/);
+      await slow;
+    } finally {
+      await supporting.close();
+      await plain.close();
+    }
   } finally {
     await valet.stop();
   }

@@ -380,11 +380,11 @@ test("remote oauth config preserves placeholders and validates fields", () => {
     ],
     [
       { url: "https://x.test/mcp", oauth: { redirect_uri: "https://x.test/cb" } },
-      /redirect_uri must be a loopback/,
+      /non-loopback oauth.redirect_uri requires oauth.client_id/,
     ],
     [
       { url: "https://x.test/mcp", oauth: { redirect_uri: "http://example.test/cb" } },
-      /redirect_uri must be a loopback/,
+      /redirect_uri must be a loopback http:\/\/ URL or an https:\/\/ URL/,
     ],
     [
       { url: "https://x.test/mcp", oauth: { auth_server_metadata_url: "http://x.test/meta" } },
@@ -406,4 +406,22 @@ test("remote oauth config preserves placeholders and validates fields", () => {
   assert.equal(isLoopbackRedirectUri("http://127.0.0.1/cb?x=1"), true);
   assert.equal(isLoopbackRedirectUri("http://127.0.0.1:1/cb#frag"), false);
   assert.equal(isLoopbackRedirectUri("http://[::1]:1/cb"), false);
+  const preRegistered = parseConfig(
+    JSON.stringify({
+      servers: {
+        remote: {
+          url: "https://x.test/mcp",
+          oauth: {
+            client_id: "pre-id",
+            redirect_uri: "https://developer.intuit.com/v2/OAuth2Playground/RedirectUrl",
+            callback_port: 19876,
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(
+    preRegistered.servers.remote.oauth?.redirect_uri,
+    "https://developer.intuit.com/v2/OAuth2Playground/RedirectUrl",
+  );
 });
