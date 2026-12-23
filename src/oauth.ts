@@ -5,6 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import readline from "node:readline";
 import {
   type ExpandedOAuthConfig,
   expandedOAuth,
@@ -1073,6 +1074,7 @@ export type OAuthLoginOptions = UrlPolicyOptions & {
   noBrowser?: boolean;
   timeoutMs?: number;
   log?: (line: string) => void;
+  readCallback?: (prompt: string) => Promise<string>;
 };
 
 export type OAuthLoginResult = {
@@ -1189,6 +1191,90 @@ const sameSecret = (left: string | undefined, right: string): boolean => {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 
+const queryCallback = (params: URLSearchParams): CallbackResult => {
+  const out: CallbackResult = {};
+  const code = params.get("code");
+  const error = params.get("error");
+  const state = params.get("state");
+  const iss = params.get("iss");
+  if (code !== null) {
+    if (!code || code.length > 4096) throw new ValetError("MCP_AUTH", "invalid authorization code");
+    out.code = code;
+  }
+  if (error !== null) out.error = error.slice(0, 200);
+  if (state !== null) out.state = state;
+  if (iss !== null) out.iss = iss;
+  if (!out.code && !out.error) {
+    throw new ValetError("MCP_AUTH", "authorization response has no code");
+  }
+  return out;
+};
+
+const parsePastedCallback = (raw: string, redirectUri: string): CallbackResult => {
+  const text = raw.trim();
+  if (!text) throw new ValetError("MCP_AUTH", "empty authorization response");
+  let out: CallbackResult;
+  if (text.startsWith("http://") || text.startsWith("https://")) {
+    let url: URL;
+    try {
+      url = new URL(text);
+    } catch {
+      throw new ValetError("MCP_AUTH", "invalid authorization response URL");
+    }
+    const expected = new URL(redirectUri);
+    if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+      throw new ValetError("MCP_AUTH", "authorization response URL does not match redirect_uri");
+    }
+    out = queryCallback(url.searchParams);
+  } else if (/(?:^|&)(?:code|error)=/.test(text.replace(/^\?/, ""))) {
+    out = queryCallback(new URLSearchParams(text.replace(/^\?/, "")));
+  } else {
+    throw new ValetError("MCP_AUTH", "paste the full redirect URL including code and state");
+  }
+  if (!out.state) throw new ValetError("MCP_AUTH", "authorization response missing state");
+  return out;
+};
+
+const readPastedCallback = (
+  prompt: string,
+  readCallback: ((prompt: string) => Promise<string>) | undefined,
+  signal: AbortSignal,
+): Promise<string> => {
+  if (readCallback) return readCallback(prompt);
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("MCP operation aborted"));
+      return;
+    }
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    let settled = false;
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rl.close();
+      reject(new Error("MCP operation aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    rl.once("line", (line) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rl.close();
+      resolve(line);
+    });
+    rl.once("close", () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new ValetError("MCP_AUTH", "authorization response input closed"));
+    });
+  });
+};
+
 export const oauthLogin = async (
   server: string,
   config: RemoteServerConfig,
@@ -1203,7 +1289,10 @@ export const oauthLogin = async (
   const bindingHash = oauthBindingHash(config);
   if (!bindingHash) throw new ValetError("MCP_CONFIG", `server ${server} has no oauth config`);
   const existing = boundState(server, config);
+  const loopbackRedirect =
+    oauth.redirectUri === undefined || isLoopbackRedirectUri(oauth.redirectUri);
   if (
+    loopbackRedirect &&
     oauth.redirectUri &&
     oauth.callbackPort !== undefined &&
     new URL(oauth.redirectUri).port !== String(oauth.callbackPort)
@@ -1216,34 +1305,34 @@ export const oauthLogin = async (
 
   let preferredPort = 0;
   let preferredPath = "/callback";
-  if (oauth.redirectUri) {
-    const parsed = new URL(oauth.redirectUri);
-    preferredPort = Number(parsed.port || 80);
-    preferredPath = parsed.pathname || "/";
-  } else if (oauth.callbackPort !== undefined) {
-    preferredPort = oauth.callbackPort;
-  } else if (existing?.client?.redirectUri) {
-    try {
-      const parsed = new URL(existing.client.redirectUri);
+  if (loopbackRedirect) {
+    if (oauth.redirectUri) {
+      const parsed = new URL(oauth.redirectUri);
       preferredPort = Number(parsed.port || 80);
       preferredPath = parsed.pathname || "/";
-    } catch {
-      preferredPort = 0;
+    } else if (oauth.callbackPort !== undefined) {
+      preferredPort = oauth.callbackPort;
+    } else if (existing?.client?.redirectUri) {
+      try {
+        const parsed = new URL(existing.client.redirectUri);
+        preferredPort = Number(parsed.port || 80);
+        preferredPath = parsed.pathname || "/";
+      } catch {
+        preferredPort = 0;
+      }
     }
   }
 
-  let listener: Awaited<ReturnType<typeof listenCallback>>;
-  try {
-    listener = await listenCallback(preferredPort, preferredPath);
-  } catch (error) {
-    if (oauth.redirectUri || oauth.callbackPort !== undefined) throw error;
-    listener = await listenCallback(0, preferredPath);
+  let listener: Awaited<ReturnType<typeof listenCallback>> | null = null;
+  if (loopbackRedirect) {
+    try {
+      listener = await listenCallback(preferredPort, preferredPath);
+    } catch (error) {
+      if (oauth.redirectUri || oauth.callbackPort !== undefined) throw error;
+      listener = await listenCallback(0, preferredPath);
+    }
   }
-  const redirectUri = oauth.redirectUri ?? `http://127.0.0.1:${listener.port}${preferredPath}`;
-  if (!isLoopbackRedirectUri(redirectUri)) {
-    listener.server.close();
-    throw new ValetError("MCP_CONFIG", "OAuth redirect URI must be loopback http://");
-  }
+  const redirectUri = oauth.redirectUri ?? `http://127.0.0.1:${listener?.port}${preferredPath}`;
 
   try {
     let stateBase = existing?.issuer === discovery.issuer ? existing : undefined;
@@ -1353,18 +1442,30 @@ export const oauthLogin = async (
 
     const timeoutMs = options.timeoutMs ?? LOGIN_TIMEOUT_MS;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const abort = new AbortController();
     let callback: CallbackResult;
     try {
-      callback = await Promise.race([
-        listener.callback,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new ValetError("MCP_TIMEOUT", "OAuth login timed out")),
-            timeoutMs,
-          );
-          timer.unref?.();
-        }),
-      ]);
+      const refusal = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          abort.abort();
+          reject(new ValetError("MCP_TIMEOUT", "OAuth login timed out"));
+        }, timeoutMs);
+        timer.unref?.();
+      });
+      if (listener) {
+        callback = await Promise.race([listener.callback, refusal]);
+      } else {
+        log("paste the full redirect URL including code and state:");
+        const pasted = await Promise.race([
+          readPastedCallback(
+            "paste the full redirect URL including code and state:",
+            options.readCallback,
+            abort.signal,
+          ),
+          refusal,
+        ]);
+        callback = parsePastedCallback(pasted, redirectUri);
+      }
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -1431,7 +1532,7 @@ export const oauthLogin = async (
       ...(merged.expiresAt !== undefined ? { expiresAt: merged.expiresAt } : {}),
     };
   } finally {
-    listener.server.close();
+    listener?.server.close();
   }
 };
 

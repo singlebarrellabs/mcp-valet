@@ -91,6 +91,19 @@ if (env.MOCK_WEIRD_TOOLS === "1") {
     { name: "bad.tool", description: "invalid gateway name", inputSchema: { type: "object" } },
   ];
 }
+if (env.MOCK_ELICIT === "1") {
+  tools = [
+    ...tools,
+    {
+      name: "elicit",
+      description: "Request an elicitation",
+      inputSchema: { type: "object", properties: {}, additionalProperties: true },
+    },
+  ];
+}
+
+const pendingElicitations = new Map();
+let nextElicitationId = 1000;
 
 const send = (message) => {
   process.stdout.write(JSON.stringify(message) + "\n");
@@ -179,6 +192,28 @@ const callTool = async (id, params) => {
     result(id, { content: [{ type: "text", text: "notified" }] });
     return;
   }
+  if (tool === "elicit") {
+    const requestId = nextElicitationId++;
+    const answer = new Promise((resolve) => {
+      pendingElicitations.set(requestId, resolve);
+    });
+    send({
+      jsonrpc: "2.0",
+      id: requestId,
+      method: "elicitation/create",
+      params: {
+        message: "Confirm action?",
+        requestedSchema: {
+          type: "object",
+          properties: { answer: { type: "string" } },
+          required: ["answer"],
+        },
+      },
+    });
+    const response = await answer;
+    result(id, { content: [{ type: "text", text: JSON.stringify(response) }] });
+    return;
+  }
   if (tool === "server_request") {
     pendingServerRequest = true;
     send({ jsonrpc: "2.0", id: 900, method: "sampling/createMessage", params: { prompt: "hi" } });
@@ -225,6 +260,11 @@ const handleMessage = (message) => {
       } catch {
         /* ignore */
       }
+    }
+    const resolver = pendingElicitations.get(message.id);
+    if (resolver) {
+      pendingElicitations.delete(message.id);
+      resolver(message.error ? { error: message.error } : { result: message.result });
     }
   }
 };

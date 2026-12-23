@@ -141,7 +141,22 @@ const normalizeOAuth = (server: string, value: unknown): OAuthConfig => {
     out.callback_port = raw.callback_port;
   }
   if (out.redirect_uri !== undefined && !isLoopbackRedirectUri(out.redirect_uri)) {
-    throw new ConfigError(`server ${server}: oauth.redirect_uri must be a loopback http:// URL`);
+    let parsed: URL;
+    try {
+      parsed = new URL(out.redirect_uri);
+    } catch {
+      throw new ConfigError(`server ${server}: oauth.redirect_uri is invalid`);
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) {
+      throw new ConfigError(
+        `server ${server}: oauth.redirect_uri must be a loopback http:// URL or an https:// URL`,
+      );
+    }
+    if (out.client_id === undefined) {
+      throw new ConfigError(
+        `server ${server}: non-loopback oauth.redirect_uri requires oauth.client_id`,
+      );
+    }
   }
   if (out.auth_server_metadata_url !== undefined) {
     let parsed: URL;

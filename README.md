@@ -108,11 +108,12 @@ must not contain `__`.
   authorization server and register dynamically. Fields: `client_id`,
   `client_secret` (both accept `{env:NAME}` placeholders), `scope`,
   `callback_port` (integer 1 through 65535), `redirect_uri` (loopback
-  `http://127.0.0.1` or `http://localhost` URI), and
-  `auth_server_metadata_url` (`https://` URL). Cannot be combined with an
-  `Authorization` header.
-- `transport`: remote, default `"http"`; only `"http"` in this change; `"sse"`
-  parses but fails at runtime with `MCP_TRANSPORT`.
+  `http://127.0.0.1` or `http://localhost` URI, or an `https://` URI when
+  `client_id` is also set), and `auth_server_metadata_url` (`https://` URL).
+  Cannot be combined with an `Authorization` header.
+- `transport`: remote, default `"http"`; `"http"` is Streamable HTTP and `"sse"`
+  is the legacy HTTP event-stream transport whose endpoint must share the
+  configured origin.
 - `idleTimeoutMs`: both, default `300000`; integer >= 0; `0` disables idle stop.
 - `timeoutMs`: both, default `300000`; integer >= 0; `0` disables execution
   timeout; covers only the MCP request, not queue or init wait.
@@ -240,6 +241,11 @@ returns `2025-11-25`. Scoped shims report `serverInfo.name` as
 - `tools/list`: forwarded to daemon; `{tools}` returned.
 - `tools/call`: forwarded to daemon; the result returns with Unicode tag characters removed
   unless `sanitizeResults: false`; `isError: true` passes through as a normal result.
+- `elicitation/create` requests from stdio and legacy SSE upstreams are relayed to the calling
+  client when exactly one call is active for that server and that client advertised an
+  `elicitation` capability with `form` support at initialize; other server request methods,
+  unsupported modes, concurrent active calls, or clients without the capability receive a
+  JSON-RPC `-32601` error.
 - Other requests: JSON-RPC `-32601` without starting an upstream.
 - Malformed JSON: `-32700`.
 - Invalid request object: `-32600`.
@@ -527,13 +533,16 @@ OAuth 2.1 flow (MCP Authorization specification `2026-07-28`, checked
   must be `https://` and reject loopback and private-address literals; DNS names
   are resolved and every returned address must be public, and the connection is
   pinned to the validated address.
-- The login flow binds a loopback callback listener, uses Proof Key for Code
-  Exchange (PKCE) with S256, random `state`, the RFC 8707 `resource` parameter,
-  and RFC 9207 `iss` validation, then exchanges the code and stores tokens and
-  the issuer-bound client registration atomically in
-  `<stateDir>/oauth/<server>.json` (`0600` in a `0700` directory). State is
-  bound to the server URL and normalized `oauth` config. Re-running `auth`
-  reuses the stored registration; `logout` removes the file.
+- The login flow binds a loopback callback listener when the redirect URI is
+  loopback; with a pre-registered `https://` redirect URI it instead asks the
+  operator to paste the redirect URL from the browser; the pasted URL must match the
+  configured redirect URI origin and path and carry the original `state`.
+  It uses Proof Key for Code Exchange (PKCE) with S256, random `state`, the
+  RFC 8707 `resource` parameter, and RFC 9207 `iss` validation, then exchanges
+  the code and stores tokens and the issuer-bound client registration
+  atomically in `<stateDir>/oauth/<server>.json` (`0600` in a `0700`
+  directory). State is bound to the server URL and normalized `oauth` config.
+  Re-running `auth` reuses the stored registration; `logout` removes the file.
 - HTTP upstreams send `Authorization: Bearer`, refresh 60 seconds before expiry
   or once after HTTP 401, and persist rotated tokens. Missing tokens, stale
   binding hashes, or failed refresh return `MCP_AUTH_REQUIRED` naming the
@@ -547,7 +556,7 @@ OAuth 2.1 flow (MCP Authorization specification `2026-07-28`, checked
 ## Deferred scope
 
 Windows named pipes, Client ID Metadata Documents (CIMD), OAuth token
-revocation and step-up re-authorization, legacy SSE transport,
-resources/prompts, elicitation/sampling, remote wake/tunnels, tool-output
+revocation and step-up re-authorization, resources/prompts, sampling, remote
+wake/tunnels, tool-output
 caching, container sandboxing, and an OpenCode-specific plugin UI are deferred
 to later changes.

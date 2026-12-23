@@ -8,6 +8,7 @@ export type DaemonRequest = {
   tool?: string;
   arguments?: unknown;
   params?: Record<string, unknown>;
+  clientCapabilities?: Record<string, unknown>;
 };
 
 export type DaemonErrorPayload = { message: string; code?: string; data?: unknown };
@@ -30,6 +31,7 @@ export class DaemonClient {
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
   private readonly notifications = new Set<(message: DaemonNotification) => void>();
+  private requestHandler: ((method: string, params: unknown) => Promise<unknown>) | null = null;
   private closed = false;
   private host: string;
 
@@ -40,6 +42,10 @@ export class DaemonClient {
   onNotification(handler: (message: DaemonNotification) => void): () => void {
     this.notifications.add(handler);
     return () => this.notifications.delete(handler);
+  }
+
+  onRequest(handler: (method: string, params: unknown) => Promise<unknown>): void {
+    this.requestHandler = handler;
   }
 
   private failPending(error: Error): void {
@@ -94,6 +100,8 @@ export class DaemonClient {
       let message: {
         type?: string;
         id?: number;
+        method?: string;
+        params?: unknown;
         error?: { message?: unknown; code?: string; data?: unknown };
         result?: unknown;
       } | null;
@@ -104,6 +112,32 @@ export class DaemonClient {
       }
       if (message?.type === "notification") {
         for (const handler of this.notifications) handler(message as DaemonNotification);
+        continue;
+      }
+      if (message?.type === "request") {
+        const requestId = message.id;
+        const method = message.method ?? "";
+        const socket = this.socket;
+        const handler = this.requestHandler;
+        void (async () => {
+          let response: Record<string, unknown>;
+          try {
+            if (!handler) throw new Error("no request handler registered");
+            const result = await handler(method, message?.params);
+            response = { type: "response", id: requestId, result };
+          } catch (error) {
+            response = {
+              type: "response",
+              id: requestId,
+              error: { message: error instanceof Error ? error.message : String(error) },
+            };
+          }
+          try {
+            if (socket && !socket.destroyed) socket.write(JSON.stringify(response) + "\n");
+          } catch {
+            /* disconnected */
+          }
+        })();
         continue;
       }
       const waiter = this.pending.get(Number(message?.id));

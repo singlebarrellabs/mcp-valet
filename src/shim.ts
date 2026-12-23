@@ -12,6 +12,8 @@ type JsonRpcRequest = {
   id?: number | string | null;
   method?: unknown;
   params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { message?: unknown };
 };
 
 const send = (message: unknown): void => {
@@ -32,9 +34,50 @@ const sendError = (
 };
 
 export const runShim = async (scopedServer?: string): Promise<void> => {
-  const state: { daemon: DaemonClient | null; pending: Promise<DaemonClient> | null } = {
+  const state: {
+    daemon: DaemonClient | null;
+    pending: Promise<DaemonClient> | null;
+    capabilities?: Record<string, unknown>;
+  } = {
     daemon: null,
     pending: null,
+    capabilities: undefined,
+  };
+  const pendingClientRequests = new Map<
+    string,
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  let serverRequestSeq = 1;
+  const forwardServerRequest = (method: string, params: unknown): Promise<unknown> => {
+    if (method !== "elicitation/create") {
+      return Promise.reject(
+        new Error(`mcp-valet does not support server request method ${method}`),
+      );
+    }
+    const id = `mcp-valet-${serverRequestSeq++}`;
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingClientRequests.delete(id);
+        reject(new Error("client request timed out"));
+      }, 300_000);
+      timer.unref?.();
+      pendingClientRequests.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+        timer,
+      });
+      send({ jsonrpc: "2.0", id, method, params });
+    });
   };
 
   const getDaemon = (): Promise<DaemonClient> => {
@@ -48,6 +91,7 @@ export const runShim = async (scopedServer?: string): Promise<void> => {
         (client) => {
           state.daemon = client;
           state.pending = null;
+          client.onRequest(forwardServerRequest);
           client.onNotification((notification) => {
             if (notification.method !== "notifications/tools/list_changed") return;
             if (scopedServer && notification.server !== scopedServer) return;
@@ -98,6 +142,9 @@ export const runShim = async (scopedServer?: string): Promise<void> => {
       return;
     }
     if (method === "initialize") {
+      if (params.capabilities && typeof params.capabilities === "object") {
+        state.capabilities = params.capabilities as Record<string, unknown>;
+      }
       const requested = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
       const protocolVersion = SUPPORTED_VERSIONS.has(requested) ? requested : "2025-11-25";
       const result: Record<string, unknown> = {
@@ -141,6 +188,7 @@ export const runShim = async (scopedServer?: string): Promise<void> => {
           server: scopedServer,
           tool: toolName,
           arguments: params.arguments,
+          ...(state.capabilities ? { clientCapabilities: state.capabilities } : {}),
         })) as { result?: unknown };
         send({ jsonrpc: "2.0", id, result: result?.result });
       } catch (error) {
@@ -166,6 +214,18 @@ export const runShim = async (scopedServer?: string): Promise<void> => {
     if (!message || typeof message !== "object" || Array.isArray(message)) {
       sendError(null, -32600, "Invalid Request");
       return;
+    }
+    if (message.method === undefined && message.id !== undefined) {
+      const waiter = pendingClientRequests.get(String(message.id));
+      if (waiter) {
+        pendingClientRequests.delete(String(message.id));
+        if (message.error) {
+          waiter.reject(new Error(String(message.error.message ?? "client error")));
+        } else {
+          waiter.resolve(message.result);
+        }
+        return;
+      }
     }
     const pending = handleRequest(message).finally(() => {
       inFlight.delete(pending);

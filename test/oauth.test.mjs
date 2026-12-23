@@ -463,6 +463,77 @@ test("oauth login uses pre-registered client with env secret and omits secret fr
   });
 });
 
+test("oauth login completes a pre-registered non-loopback redirect by pasted response", async () => {
+  await withState(async () => {
+    const fixture = await startOAuthFixture();
+    try {
+      const redirectUri = "https://developer.intuit.com/v2/OAuth2Playground/RedirectUrl";
+      const config = remoteConfig(fixture.url, {
+        client_id: "pre-id",
+        client_secret: "secret",
+        redirect_uri: redirectUri,
+        callback_port: 19876,
+        scope: "read-mcp",
+      });
+      let authUrl = "";
+      await oauthLogin("pasted", config, {
+        allowInsecureLoopback: true,
+        openBrowser: (url) => {
+          authUrl = url;
+          const parsed = new URL(url);
+          const params = Object.fromEntries(parsed.searchParams);
+          fixture.state.lastAuth = params;
+          fixture.state.authRequests.push(params);
+        },
+        readCallback: async () => {
+          const state = new URL(authUrl).searchParams.get("state");
+          return `${redirectUri}?code=auth-code&state=${state}&iss=${encodeURIComponent(fixture.base)}`;
+        },
+      });
+      assert.equal(fixture.state.tokenRequests[0].redirect_uri, redirectUri);
+      assert.equal(fixture.state.tokenRequests[0].client_id, "pre-id");
+      assert.ok(fs.existsSync(path.join(process.env.MCP_VALET_STATE_DIR, "oauth", "pasted.json")));
+      let mismatchAuthUrl = "";
+      await assert.rejects(
+        () =>
+          oauthLogin("pasted-bad", config, {
+            allowInsecureLoopback: true,
+            openBrowser: (url) => {
+              mismatchAuthUrl = url;
+              const parsed = new URL(url);
+              const params = Object.fromEntries(parsed.searchParams);
+              fixture.state.lastAuth = params;
+              fixture.state.authRequests.push(params);
+            },
+            readCallback: async () =>
+              `${redirectUri}?code=auth-code&state=wrong-state&iss=${encodeURIComponent(fixture.base)}`,
+          }),
+        (error) => error instanceof ValetError && /state mismatch/.test(error.message),
+      );
+      assert.ok(mismatchAuthUrl);
+      await assert.rejects(
+        () =>
+          oauthLogin("pasted-bad-path", config, {
+            allowInsecureLoopback: true,
+            readCallback: async () =>
+              `https://developer.intuit.com/v2/OAuth2Playground/Wrong?code=auth-code&state=x&iss=${encodeURIComponent(fixture.base)}`,
+          }),
+        (error) => error instanceof ValetError && /does not match redirect_uri/.test(error.message),
+      );
+      await assert.rejects(
+        () =>
+          oauthLogin("pasted-raw", config, {
+            allowInsecureLoopback: true,
+            readCallback: async () => "auth-code",
+          }),
+        (error) => error instanceof ValetError && /paste the full redirect URL/.test(error.message),
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+});
+
 test("oauth login rejects state mismatch, issuer mismatch, and missing iss without storing tokens", async () => {
   await withState(async () => {
     const fixture = await startOAuthFixture();
