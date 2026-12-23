@@ -24,11 +24,13 @@ const REFRESH_SKEW_MS = 60_000;
 const HTTP_TIMEOUT_MS = 15_000;
 const LOGIN_TIMEOUT_MS = 300_000;
 
+type TokenEndpointAuthMethod = "none" | "client_secret_post" | "client_secret_basic";
+
 export type OAuthClientRegistration = {
   clientId: string;
   clientSecret?: string;
   redirectUri: string;
-  tokenEndpointAuthMethod: "none" | "client_secret_post";
+  tokenEndpointAuthMethod: TokenEndpointAuthMethod;
 };
 
 export type OAuthTokens = {
@@ -665,7 +667,7 @@ export const discoverOAuth = async (
     },
     options,
   );
-  if (probe.status !== 401) {
+  if (probe.status !== 401 && probe.status !== 403) {
     throw new ValetError(
       "MCP_AUTH",
       probe.status === 200
@@ -673,11 +675,20 @@ export const discoverOAuth = async (
         : `remote server returned HTTP ${probe.status} before authentication`,
     );
   }
-  const challenge = parseWwwAuthenticate(probe.headers.get("www-authenticate"));
+  const challenge =
+    probe.status === 401 ? parseWwwAuthenticate(probe.headers.get("www-authenticate")) : {};
   const prmUrls = challenge.resourceMetadata
     ? [challenge.resourceMetadata]
     : wellKnownProtectedResourceUrls(config.url);
-  const prm = await fetchProtectedResourceMetadata(prmUrls, options);
+  let prm: ProtectedResourceMetadata;
+  try {
+    prm = await fetchProtectedResourceMetadata(prmUrls, options);
+  } catch (error) {
+    if (probe.status === 403) {
+      throw new ValetError("MCP_AUTH", "remote server returned HTTP 403 before authentication");
+    }
+    throw error;
+  }
   const authServer = prm.authorization_servers?.[0];
   if (!authServer) throw new ValetError("MCP_AUTH", "no authorization server advertised");
   assertOAuthUrl(authServer, "authorization server", options);
@@ -814,6 +825,10 @@ const parseStateFile = (path: string): OAuthState | null => {
     ) {
       throw new ValetError("MCP_AUTH_STATE", "oauth state client is malformed");
     }
+    const method = state.client.tokenEndpointAuthMethod;
+    if (method !== "none" && method !== "client_secret_post" && method !== "client_secret_basic") {
+      throw new ValetError("MCP_AUTH_STATE", "oauth state client is malformed");
+    }
   }
   return state as OAuthState;
 };
@@ -863,20 +878,48 @@ const SAFE_OAUTH_ERRORS = new Set([
 const safeOAuthErrorCode = (value: unknown): string | undefined =>
   typeof value === "string" && SAFE_OAUTH_ERRORS.has(value) ? value : undefined;
 
+type TokenClientAuth = {
+  method: TokenEndpointAuthMethod;
+  clientId: string;
+  clientSecret?: string;
+};
+
+const formEncode = (value: string): string =>
+  new URLSearchParams([["value", value]]).toString().slice("value=".length);
+
 const tokenRequest = async (
   tokenEndpoint: string,
   params: Record<string, string>,
+  client: TokenClientAuth,
   options: RequestContext,
 ): Promise<OAuthTokens> => {
+  const body = { ...params };
+  const headers: Record<string, string> = {
+    "content-type": "application/x-www-form-urlencoded",
+    accept: "application/json",
+  };
+  if (client.method === "client_secret_basic") {
+    if (!client.clientSecret) {
+      throw new ValetError("MCP_AUTH", "client_secret_basic requires a client secret");
+    }
+    headers.authorization = `Basic ${Buffer.from(
+      `${formEncode(client.clientId)}:${formEncode(client.clientSecret)}`,
+    ).toString("base64")}`;
+  } else {
+    body.client_id = client.clientId;
+    if (client.method === "client_secret_post") {
+      if (!client.clientSecret) {
+        throw new ValetError("MCP_AUTH", "client_secret_post requires a client secret");
+      }
+      body.client_secret = client.clientSecret;
+    }
+  }
   const result = await requestJson(
     tokenEndpoint,
     {
       method: "POST",
-      headers: {
-        "content-type": "application/x-www-form-urlencoded",
-        accept: "application/json",
-      },
-      body: new URLSearchParams(params).toString(),
+      headers,
+      body: new URLSearchParams(body).toString(),
     },
     options,
   );
@@ -927,18 +970,23 @@ export const refreshOAuthTokens = async (
   const clientId = state.client?.clientId ?? oauth.clientId;
   if (!clientId) throw authRequired(server);
   const clientSecret = state.client?.clientSecret ?? oauth.clientSecret;
+  const method =
+    state.client?.tokenEndpointAuthMethod ?? (clientSecret ? "client_secret_post" : "none");
   const params: Record<string, string> = {
     grant_type: "refresh_token",
     refresh_token: state.tokens.refreshToken,
-    client_id: clientId,
     resource: state.resource,
   };
   const scope = state.tokens.scope ?? oauth.scope;
   if (scope) params.scope = scope;
-  if (clientSecret) params.client_secret = clientSecret;
   let refreshed: OAuthTokens;
   try {
-    refreshed = await tokenRequest(state.tokenEndpoint, params, options);
+    refreshed = await tokenRequest(
+      state.tokenEndpoint,
+      params,
+      { method, clientId, ...(clientSecret ? { clientSecret } : {}) },
+      options,
+    );
   } catch (error) {
     if (error instanceof ValetError && error.code === "MCP_TIMEOUT") throw error;
     throw new ValetError(
@@ -1171,10 +1219,7 @@ const listenCallback = (
     });
   });
 
-const checkAuthMethod = (
-  discovery: OAuthDiscovered,
-  method: "none" | "client_secret_post",
-): void => {
+const checkAuthMethod = (discovery: OAuthDiscovered, method: TokenEndpointAuthMethod): void => {
   const supported = discovery.tokenEndpointAuthMethods ?? ["client_secret_basic"];
   if (!supported.includes(method)) {
     throw new ValetError(
@@ -1182,6 +1227,16 @@ const checkAuthMethod = (
       `authorization server does not support token endpoint auth method ${method}`,
     );
   }
+};
+
+const chooseSecretAuthMethod = (discovery: OAuthDiscovered): TokenEndpointAuthMethod => {
+  const supported = discovery.tokenEndpointAuthMethods ?? ["client_secret_basic"];
+  if (supported.includes("client_secret_post")) return "client_secret_post";
+  if (supported.includes("client_secret_basic")) return "client_secret_basic";
+  throw new ValetError(
+    "MCP_AUTH",
+    "authorization server does not support token endpoint auth method client_secret_post or client_secret_basic",
+  );
 };
 
 const sameSecret = (left: string | undefined, right: string): boolean => {
@@ -1346,7 +1401,7 @@ export const oauthLogin = async (
     }
     let client: OAuthClientRegistration;
     if (oauth.clientId) {
-      const method = oauth.clientSecret ? "client_secret_post" : "none";
+      const method = oauth.clientSecret ? chooseSecretAuthMethod(discovery) : "none";
       checkAuthMethod(discovery, method);
       client = {
         clientId: oauth.clientId,
@@ -1364,11 +1419,13 @@ export const oauthLogin = async (
         );
       }
       const supportedMethods = discovery.tokenEndpointAuthMethods ?? ["client_secret_basic"];
-      const dcrMethod = supportedMethods.includes("none")
+      const dcrMethod: TokenEndpointAuthMethod = supportedMethods.includes("none")
         ? "none"
         : supportedMethods.includes("client_secret_post")
           ? "client_secret_post"
-          : "none";
+          : supportedMethods.includes("client_secret_basic")
+            ? "client_secret_basic"
+            : "none";
       checkAuthMethod(discovery, dcrMethod);
       const registration = await requestJson(
         discovery.registrationEndpoint,
@@ -1406,12 +1463,12 @@ export const oauthLogin = async (
         );
       }
       if (
-        dcrMethod === "client_secret_post" &&
+        (dcrMethod === "client_secret_post" || dcrMethod === "client_secret_basic") &&
         (typeof registered.client_secret !== "string" || !registered.client_secret)
       ) {
         throw new ValetError(
           "MCP_AUTH",
-          "dynamic client registration returned no client_secret for client_secret_post",
+          `dynamic client registration returned no client_secret for ${dcrMethod}`,
         );
       }
       client = {
@@ -1489,13 +1546,20 @@ export const oauthLogin = async (
       grant_type: "authorization_code",
       code: callback.code,
       redirect_uri: redirectUri,
-      client_id: client.clientId,
       code_verifier: verifier,
       resource: discovery.resource,
     };
     if (discovery.scope) params.scope = discovery.scope;
-    if (client.clientSecret) params.client_secret = client.clientSecret;
-    const tokens = await tokenRequest(discovery.tokenEndpoint, params, options);
+    const tokens = await tokenRequest(
+      discovery.tokenEndpoint,
+      params,
+      {
+        method: client.tokenEndpointAuthMethod,
+        clientId: client.clientId,
+        ...(client.clientSecret ? { clientSecret: client.clientSecret } : {}),
+      },
+      options,
+    );
     const merged: OAuthTokens = {
       ...tokens,
       ...(tokens.scope === undefined && discovery.scope ? { scope: discovery.scope } : {}),
