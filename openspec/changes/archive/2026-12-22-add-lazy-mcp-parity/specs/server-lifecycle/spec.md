@@ -53,3 +53,23 @@ retried because a side-effecting call may already have run.
 
 - **WHEN** a remote upstream HTTP request fails
 - **THEN** the daemon returns the error without another attempt
+
+## MODIFIED Requirements
+
+### Requirement: Concurrency follows configured limits
+
+The daemon MUST limit in-flight operations per entry to `maxConcurrent` (default 4), queue up to
+`maxQueued` (default 16) in FIFO order, and reject further calls with `MCP_BUSY` without counting
+them as execution failures. Initialization is serialized separately from operation concurrency.
+
+#### Scenario: Concurrent calls within limit execute together
+
+- **WHEN** `maxConcurrent` is 2 and two calls start on one entry
+- **THEN** both calls may execute without waiting for each other and initialization runs once
+  before both
+
+#### Scenario: Queue full fails fast
+
+- **WHEN** all concurrency slots are active and the queue already holds `maxQueued` waiters
+- **THEN** a new call fails with `MCP_BUSY` without starting an upstream or incrementing failure
+  state

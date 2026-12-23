@@ -26,3 +26,25 @@ full tool name. A tool matching `toolInclude` stays exposed even when it also ma
 
 - **WHEN** a server config sets `toolInclude` to an empty array
 - **THEN** config parsing fails with `MCP_CONFIG` naming the server and field
+
+## MODIFIED Requirements
+
+### Requirement: Generic upstream tool forwarding
+
+The daemon MUST forward `tools/list` and `tools/call` to configured stdio and Streamable HTTP
+upstreams using standard MCP JSON-RPC without requiring a per-server adapter, and MUST return
+upstream tool results with Unicode tag characters removed under the server-lifecycle
+sanitization requirement when `sanitizeResults` is enabled, including results with
+`isError: true`. With `sanitizeResults: false`, results are returned unchanged.
+
+#### Scenario: Stdio upstream call succeeds
+
+- **WHEN** a client calls a tool routed to a configured stdio server
+- **THEN** the daemon calls the upstream tool with the provided arguments and returns the
+  upstream result content with sanitization applied per `sanitizeResults`
+
+#### Scenario: HTTP upstream call succeeds
+
+- **WHEN** a client calls a tool routed to a configured Streamable HTTP server
+- **THEN** the daemon sends the MCP JSON-RPC request with configured headers and returns the
+  upstream result
