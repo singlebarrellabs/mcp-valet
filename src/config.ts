@@ -14,6 +14,12 @@ export type CommonServerConfig = {
   maxQueued: number;
   parkAfterFailures: number;
   parkedRetryMs: number;
+  maxLifetimeMs: number;
+  maxRetries: number;
+  retryBackoffMs: number;
+  sanitizeResults: boolean;
+  toolInclude?: string[];
+  toolExclude?: string[];
 };
 
 export type LocalServerConfig = CommonServerConfig & {
@@ -61,13 +67,17 @@ const COMMON_DEFAULTS = {
   idleTimeoutMs: 300_000,
   timeoutMs: 300_000,
   initTimeoutMs: 60_000,
-  maxConcurrent: 1,
+  maxConcurrent: 4,
   maxQueued: 16,
   parkAfterFailures: 3,
   parkedRetryMs: 300_000,
+  maxLifetimeMs: 0,
+  maxRetries: 1,
+  retryBackoffMs: 200,
+  sanitizeResults: true,
 } as const;
 
-const COMMON_KEYS = new Set(Object.keys(COMMON_DEFAULTS));
+const COMMON_KEYS = new Set([...Object.keys(COMMON_DEFAULTS), "toolInclude", "toolExclude"]);
 const LOCAL_KEYS = new Set([...COMMON_KEYS, "type", "command", "cwd", "env", "environment"]);
 const REMOTE_KEYS = new Set([...COMMON_KEYS, "type", "url", "headers", "transport", "oauth"]);
 const OAUTH_KEYS = new Set([
@@ -165,15 +175,18 @@ const integerField = (
   value: unknown,
   fallback: number,
   min: number,
+  max?: number,
 ): number => {
   if (value === undefined) return fallback;
   if (
     typeof value !== "number" ||
     !Number.isFinite(value) ||
     !Number.isInteger(value) ||
-    value < min
+    value < min ||
+    (max !== undefined && value > max)
   ) {
-    throw new ConfigError(`server ${server}: ${field} must be an integer >= ${min}`);
+    const range = max === undefined ? `>= ${min}` : `between ${min} and ${max}`;
+    throw new ConfigError(`server ${server}: ${field} must be an integer ${range}`);
   }
   return value;
 };
@@ -193,6 +206,60 @@ const stringMap = (server: string, field: string, value: unknown): Record<string
   return out;
 };
 
+const boolField = (server: string, field: string, value: unknown, fallback: boolean): boolean => {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") {
+    throw new ConfigError(`server ${server}: ${field} must be a boolean`);
+  }
+  return value;
+};
+
+const stringListField = (server: string, field: string, value: unknown): string[] | undefined => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new ConfigError(`server ${server}: ${field} must be a non-empty array of strings`);
+  }
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || !entry) {
+      throw new ConfigError(`server ${server}: ${field} entries must be non-empty strings`);
+    }
+    out.push(entry);
+  }
+  return out;
+};
+
+const globToRegExp = (pattern: string): RegExp => {
+  let source = "^";
+  for (const char of pattern) {
+    if (char === "*") source += ".*";
+    else if (char === "?") source += ".";
+    else source += char.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+  }
+  return new RegExp(`${source}$`, "su");
+};
+
+export const toolAllowed = (
+  name: string,
+  config: Pick<CommonServerConfig, "toolInclude" | "toolExclude">,
+): boolean => {
+  const include = config.toolInclude;
+  const exclude = config.toolExclude;
+  if (include !== undefined) {
+    const matches = include.some((pattern) => globToRegExp(pattern).test(name));
+    if (matches) return true;
+  }
+  if (exclude?.some((pattern) => globToRegExp(pattern).test(name))) {
+    return false;
+  }
+  return include === undefined;
+};
+
+export const filterTools = (tools: ToolDef[], config: ServerConfig): ToolDef[] => {
+  if (config.toolInclude === undefined && config.toolExclude === undefined) return tools;
+  return tools.filter((tool) => toolAllowed(tool.name, config));
+};
+
 const isShimCommand = (command: string[]): boolean => {
   if (command.length < 2) return false;
   return path.basename(command[0]) === "mcp-valet" && command[1] === "shim";
@@ -202,6 +269,8 @@ const normalizeCommon = (server: string, raw: Record<string, unknown>): CommonSe
   if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
     throw new ConfigError(`server ${server}: enabled must be a boolean`);
   }
+  const toolInclude = stringListField(server, "toolInclude", raw.toolInclude);
+  const toolExclude = stringListField(server, "toolExclude", raw.toolExclude);
   return {
     enabled: raw.enabled === undefined ? COMMON_DEFAULTS.enabled : raw.enabled,
     idleTimeoutMs: integerField(
@@ -241,6 +310,31 @@ const normalizeCommon = (server: string, raw: Record<string, unknown>): CommonSe
       COMMON_DEFAULTS.parkedRetryMs,
       0,
     ),
+    maxLifetimeMs: integerField(
+      server,
+      "maxLifetimeMs",
+      raw.maxLifetimeMs,
+      COMMON_DEFAULTS.maxLifetimeMs,
+      0,
+      2_147_483_647,
+    ),
+    maxRetries: integerField(server, "maxRetries", raw.maxRetries, COMMON_DEFAULTS.maxRetries, 0),
+    retryBackoffMs: integerField(
+      server,
+      "retryBackoffMs",
+      raw.retryBackoffMs,
+      COMMON_DEFAULTS.retryBackoffMs,
+      0,
+      2_147_483_647,
+    ),
+    sanitizeResults: boolField(
+      server,
+      "sanitizeResults",
+      raw.sanitizeResults,
+      COMMON_DEFAULTS.sanitizeResults,
+    ),
+    ...(toolInclude === undefined ? {} : { toolInclude }),
+    ...(toolExclude === undefined ? {} : { toolExclude }),
   };
 };
 
@@ -370,6 +464,12 @@ export const canonicalServerObject = (config: ServerConfig): Record<string, unkn
     maxQueued: config.maxQueued,
     parkAfterFailures: config.parkAfterFailures,
     parkedRetryMs: config.parkedRetryMs,
+    maxLifetimeMs: config.maxLifetimeMs,
+    maxRetries: config.maxRetries,
+    retryBackoffMs: config.retryBackoffMs,
+    sanitizeResults: config.sanitizeResults,
+    ...(config.toolInclude === undefined ? {} : { toolInclude: config.toolInclude }),
+    ...(config.toolExclude === undefined ? {} : { toolExclude: config.toolExclude }),
   };
   if (config.type === "remote") {
     const headers = Object.fromEntries(

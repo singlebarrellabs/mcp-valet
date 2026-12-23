@@ -9,11 +9,13 @@ import {
 } from "./catalog.ts";
 import {
   expandEnvValue,
+  filterTools,
   loadConfig,
   SERVER_NAME_PATTERN,
   type ServerConfig,
   serverHash,
   type ToolDef,
+  toolAllowed,
   type ValetConfig,
 } from "./config.ts";
 import {
@@ -44,6 +46,7 @@ import {
   stateDir,
 } from "./paths.ts";
 import { getProcessInfo, isPidAlive } from "./process-info.ts";
+import { sanitizeToolResult } from "./sanitize.ts";
 import { Semaphore } from "./semaphore.ts";
 import { createUpstream, type UpstreamClient } from "./upstream.ts";
 import { VERSION } from "./version.ts";
@@ -66,6 +69,8 @@ type Entry = {
   initAttempt: InitAttempt | null;
   inFlight: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
+  lifetimeTimer: ReturnType<typeof setTimeout> | null;
+  lifetimeAt: number | null;
   retired: boolean;
   lastError?: string;
 };
@@ -95,6 +100,9 @@ const parseCounters = (config: ServerConfig) => ({
   maxQueued: config.maxQueued,
   parkAfterFailures: config.parkAfterFailures,
   parkedRetryMs: config.parkedRetryMs,
+  maxLifetimeMs: config.maxLifetimeMs,
+  maxRetries: config.maxRetries,
+  retryBackoffMs: config.retryBackoffMs,
 });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -128,11 +136,20 @@ export class ValetDaemon {
   }
 
   private redactError(error: unknown): ValetError {
+    let wrapped: ValetError;
     if (error instanceof ValetError) {
-      return new ValetError(error.code, this.redactor.redact(error.message), error.data);
+      wrapped = new ValetError(error.code, this.redactor.redact(error.message), error.data);
+      if ((error as ValetError & { retryable?: boolean }).retryable === true) {
+        (wrapped as ValetError & { retryable?: boolean }).retryable = true;
+      }
+      return wrapped;
     }
     const message = this.redactor.redact(errorMessage(error));
-    return new ValetError("MCP_INTERNAL", message);
+    wrapped = new ValetError("MCP_INTERNAL", message);
+    if ((error as { retryable?: boolean })?.retryable === true) {
+      (wrapped as ValetError & { retryable?: boolean }).retryable = true;
+    }
+    return wrapped;
   }
 
   private loadCurrentConfig(): ValetConfig {
@@ -220,10 +237,13 @@ export class ValetDaemon {
       initAttempt: null,
       inFlight: 0,
       idleTimer: null,
+      lifetimeTimer: null,
+      lifetimeAt: null,
       retired: false,
     };
     this.entries.set(key, entry);
     this.resetIdle(entry);
+    this.armLifetime(entry);
     this.log(`started ${server}`);
     if (config.type === "local" && client.pid) void this.trackRuntime(entry, client.pid);
     return entry;
@@ -258,8 +278,59 @@ export class ValetDaemon {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
     }
+    if (entry.lifetimeTimer) {
+      clearTimeout(entry.lifetimeTimer);
+      entry.lifetimeTimer = null;
+    }
     if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
     if (entry.client.pid) runtimeRemove(entry.server, entry.key, entry.client.pid);
+  }
+
+  private armLifetime(entry: Entry): void {
+    if (entry.lifetimeTimer) {
+      clearTimeout(entry.lifetimeTimer);
+      entry.lifetimeTimer = null;
+    }
+    const lifetimeMs = parseCounters(entry.config).maxLifetimeMs;
+    if (lifetimeMs <= 0 || entry.retired) {
+      entry.lifetimeAt = null;
+      return;
+    }
+    entry.lifetimeAt = Date.now() + lifetimeMs;
+    entry.lifetimeTimer = setTimeout(() => {
+      entry.lifetimeTimer = null;
+      this.expireLifetime(entry);
+    }, lifetimeMs);
+    entry.lifetimeTimer.unref?.();
+  }
+
+  private expireLifetime(entry: Entry): void {
+    if (entry.retired) return;
+    if (entry.inFlight > 0 || entry.initAttempt) {
+      entry.lifetimeTimer = setTimeout(() => {
+        entry.lifetimeTimer = null;
+        this.expireLifetime(entry);
+      }, 1000);
+      entry.lifetimeTimer.unref?.();
+      return;
+    }
+    void (async () => {
+      try {
+        if (entry.client.terminate) await entry.client.terminate();
+        else entry.client.close();
+      } finally {
+        this.retireEntry(entry);
+        this.log(`lifetime stop ${entry.server}`);
+      }
+    })();
+  }
+
+  private scheduleExpiredLifetime(entry: Entry): void {
+    if (entry.retired || entry.lifetimeAt === null) return;
+    if (Date.now() < entry.lifetimeAt) return;
+    if (entry.inFlight > 0 || entry.initAttempt) return;
+    const timer = setTimeout(() => this.expireLifetime(entry), 0);
+    timer.unref?.();
   }
 
   private resetIdle(entry: Entry): void {
@@ -331,18 +402,30 @@ export class ValetDaemon {
   }
 
   private normalizeCallError(error: unknown): ValetError {
-    if (error instanceof ConfigError) return this.redactError(error);
-    if (error instanceof ValetError) return this.redactError(error);
-    return new ValetError("MCP_TRANSPORT", this.redactor.redact(errorMessage(error)));
+    let wrapped: ValetError;
+    if (error instanceof ConfigError) wrapped = this.redactError(error);
+    else if (error instanceof ValetError) wrapped = this.redactError(error);
+    else wrapped = new ValetError("MCP_TRANSPORT", this.redactor.redact(errorMessage(error)));
+    if ((error as { retryable?: boolean })?.retryable === true) {
+      (wrapped as ValetError & { retryable?: boolean }).retryable = true;
+    }
+    return wrapped;
   }
 
   private normalizeInitError(server: string, error: unknown): ValetError {
-    if (error instanceof ConfigError) return error;
-    if (error instanceof ValetError) return error;
-    return new ValetError(
-      "MCP_TRANSPORT",
-      `MCP ${server}/initialize failed: ${errorMessage(error)}`,
-    );
+    let wrapped: ValetError;
+    if (error instanceof ConfigError) wrapped = error;
+    else if (error instanceof ValetError) wrapped = error;
+    else {
+      wrapped = new ValetError(
+        "MCP_TRANSPORT",
+        `MCP ${server}/initialize failed: ${errorMessage(error)}`,
+      );
+    }
+    if ((error as { retryable?: boolean })?.retryable === true) {
+      (wrapped as ValetError & { retryable?: boolean }).retryable = true;
+    }
+    return wrapped;
   }
 
   private async performInit(entry: Entry, attempt: InitAttempt): Promise<void> {
@@ -483,6 +566,7 @@ export class ValetDaemon {
       } finally {
         entry.inFlight -= 1;
         release();
+        this.scheduleExpiredLifetime(entry);
       }
     }
   }
@@ -515,7 +599,7 @@ export class ValetDaemon {
     force = false,
   ): Promise<ToolDef[]> {
     const cached = this.catalog.servers[server];
-    if (!force && cached?.hash === hash) return cached.tools;
+    if (!force && cached?.hash === hash) return filterTools(cached.tools, config);
     const result = await this.runWithEntry(
       server,
       config,
@@ -538,7 +622,7 @@ export class ValetDaemon {
     this.catalog.servers[server] = catalogEntry;
     saveCatalog(this.catalog);
     this.log(`catalog ${server} (${result.tools.length} tools)`);
-    return result.tools;
+    return filterTools(result.tools, config);
   }
 
   private buildGateway(config: ValetConfig, lists: Map<string, ToolDef[]>): GatewayBuild {
@@ -579,7 +663,9 @@ export class ValetDaemon {
     for (const [server, serverConfig] of Object.entries(config.servers)) {
       if (serverConfig.enabled === false) continue;
       const cached = this.catalog.servers[server];
-      if (cached && cached.hash === serverHash(serverConfig)) lists.set(server, cached.tools);
+      if (cached && cached.hash === serverHash(serverConfig)) {
+        lists.set(server, filterTools(cached.tools, serverConfig));
+      }
     }
     return this.buildGateway(config, lists).issues;
   }
@@ -630,6 +716,7 @@ export class ValetDaemon {
     config: ServerConfig,
     hash: string,
   ): Promise<unknown> {
+    const attempts = Math.max(0, config.maxRetries);
     const parked = this.failures.get(this.failureKey(server, hash))?.parkedUntil ?? 0;
     if (parked > Date.now()) {
       throw new ValetError(
@@ -637,9 +724,26 @@ export class ValetDaemon {
         `MCP ${server} is parked until ${new Date(parked).toISOString()}`,
       );
     }
-    return this.runWithEntry(server, config, hash, "call", tool, async (entry, signal) => {
-      return entry.client.callTool(tool, args, { signal });
-    });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const result = await this.runWithEntry(
+          server,
+          config,
+          hash,
+          "call",
+          tool,
+          async (entry, signal) => {
+            return entry.client.callTool(tool, args, { signal });
+          },
+        );
+        return config.sanitizeResults ? sanitizeToolResult(result) : result;
+      } catch (error) {
+        if (attempt >= attempts) throw error;
+        if ((error as { retryable?: boolean })?.retryable !== true) throw error;
+        const delay = Math.min(config.retryBackoffMs * 2 ** attempt, 2_147_483_647);
+        if (delay > 0) await sleep(delay);
+      }
+    }
   }
 
   private async stopEntries(server?: string): Promise<number> {
@@ -765,6 +869,12 @@ export class ValetDaemon {
       const resolved = this.resolveTool(config, tool, request.server);
       if (!resolved.config.enabled) {
         throw new ValetError("MCP_DISABLED", `MCP ${resolved.server} is disabled`);
+      }
+      if (!toolAllowed(resolved.actualTool, resolved.config)) {
+        throw new ValetError(
+          "MCP_UNKNOWN_TOOL",
+          `MCP ${resolved.server} has no tool: ${resolved.actualTool}`,
+        );
       }
       const hash = serverHash(resolved.config);
       const result = await this.callTool(

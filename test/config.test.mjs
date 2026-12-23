@@ -76,7 +76,7 @@ test("config schema defaults, aliases, and strict unknown fields", () => {
   assert.equal(local.idleTimeoutMs, 300000);
   assert.equal(local.timeoutMs, 300000);
   assert.equal(local.initTimeoutMs, 60000);
-  assert.equal(local.maxConcurrent, 1);
+  assert.equal(local.maxConcurrent, 4);
   assert.equal(local.maxQueued, 16);
   assert.equal(local.parkAfterFailures, 3);
   assert.equal(local.parkedRetryMs, 300000);

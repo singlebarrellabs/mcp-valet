@@ -38,6 +38,11 @@ type StdioOptions = {
   onServerRequest?: (method: string, id: unknown) => void;
 };
 
+const markRetryable = <T extends Error>(error: T): T & { retryable: true } => {
+  (error as T & { retryable?: boolean }).retryable = true;
+  return error as T & { retryable: true };
+};
+
 type Pending = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -54,6 +59,7 @@ export class StdioUpstream implements UpstreamClient {
   private readonly onExit?: () => void;
   private readonly onServerRequest?: (method: string, id: unknown) => void;
   private closed = false;
+  private spawned = false;
   private failure: Error | null = null;
   private instructionsValue: string | undefined;
 
@@ -77,7 +83,10 @@ export class StdioUpstream implements UpstreamClient {
       this.drain();
     });
     this.proc.stderr?.on("data", () => {});
-    this.proc.on("error", (error: Error) => this.fail(error));
+    this.proc.on("spawn", () => {
+      this.spawned = true;
+    });
+    this.proc.on("error", (error: Error) => this.fail(this.spawned ? error : markRetryable(error)));
     this.proc.on("exit", () => {
       this.fail(new Error("MCP server exited before responding"));
       this.onExit?.();
