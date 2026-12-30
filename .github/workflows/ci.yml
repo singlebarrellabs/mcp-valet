@@ -16,15 +16,16 @@ name: CI
 # RELEASE RULE (enforced by the "changes" step in `publish`): publish UNLESS
 # every path changed since the last release (newest stable v* tag) is
 # non-shipping.
-#   * NON-shipping (never cuts a release): package-lock.json, .github/**,
-#     test/**, and package.json when its only diffs are `version` and/or the
-#     INERT devDependencies (the allowlist in the step below), or an overrides
-#     block while the package has no runtime dependency for it to affect.
-#   * Everything else ships: src/** (compiled into dist/), README.md and
-#     LICENSE (listed in `files`), and package.json when a shipping field, a
-#     non-inert devDependency or a runtime-affecting overrides block changes (a
-#     lone `version` bump does not). `typescript` is deliberately NOT inert
-#     because it compiles dist/.
+#   * NON-shipping (never cuts a release): package-lock.json, .github/**, the
+#     other paths listed in the NON_SHIPPING literal below, and package.json when its
+#     only diffs are `version` and/or the INERT devDependencies (the allowlist
+#     in the step below), or an overrides block while the package has no
+#     runtime dependency for it to affect.
+#   * Everything else ships: the published files listed in package.json, README.md
+#     and LICENSE, and package.json when a shipping field, a non-inert
+#     devDependency or a runtime-affecting overrides block changes (a lone
+#     `version` bump does not). A compiler that builds the shipped output is
+#     NOT inert; the INERT list below names only toolchain that never ships.
 #
 # Publish failures are retried up to 5x. A version conflict is not retried
 # as-is: on `latest` CI bumps a patch and republishes (bounded at two bumps);
@@ -62,8 +63,8 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: npm
@@ -88,7 +89,7 @@ jobs:
       id-token: write # trusted publishing (OIDC)
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # The version baseline reads the newest stable `v*` tag, so the
           # publish job needs every tag, not just the ones on this shallow
@@ -112,6 +113,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
+          FORCED: ${{ github.event.forced }}
           BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
         run: |
@@ -131,6 +133,12 @@ jobs:
           # Manual dispatch = staging beta: a human asked for it.
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             emit true "workflow_dispatch: publishing"
+            exit 0
+          fi
+
+          if [ "$FORCED" = "true" ]; then
+            echo "::notice::force push: publishing skipped (the next ordinary push to this branch will publish)"
+            emit false "force push: no publish"
             exit 0
           fi
 
@@ -219,12 +227,33 @@ jobs:
           }
 
           publish=false
+          # Same base-revision rule as INERT_DEVDEPS: a commit cannot widen its
+          # own non-shipping list to skip the change it carries. A base without
+          # the literal yields an empty list, so every changed path ships.
+          NON_SHIPPING='package-lock.json|.github/*|test/*'
+          BASE_NON_SHIPPING="$(git show "${BASE}:.github/workflows/ci.yml" 2>/dev/null \
+            | sed -n "s/^[[:space:]]*NON_SHIPPING='\(.*\)'[[:space:]]*$/\1/p" \
+            | head -n1 || true)"
+          NON_SHIPPING="$BASE_NON_SHIPPING"
+
+          is_non_shipping() {
+            local path="$1" pattern
+            local patterns=()
+            local IFS='|'
+            # Split on | into an array. A plain `for pattern in $NON_SHIPPING`
+            # glob-expands the words against the checkout, so `.github/*` becomes
+            # `.github/workflows` and stops matching `.github/workflows/ci.yml`.
+            read -r -a patterns <<< "$NON_SHIPPING"
+            for pattern in "${patterns[@]}"; do
+              # shellcheck disable=SC2254
+              case "$path" in $pattern) return 0 ;; esac
+            done
+            return 1
+          }
+
           while IFS= read -r -d '' path; do
             [ -z "$path" ] && continue
             case "$path" in
-              package-lock.json|.github/*|test/*)
-                echo "  skip:    $path (non-shipping)"
-                ;;
               package.json)
                 if pkg_shipping_changed; then
                   echo "  PUBLISH: $path (a shipping field changed)"
@@ -234,15 +263,19 @@ jobs:
                 fi
                 ;;
               *)
-                echo "  PUBLISH: $path"
-                publish=true
+                if is_non_shipping "$path"; then
+                  echo "  skip:    $path (non-shipping)"
+                else
+                  echo "  PUBLISH: $path"
+                  publish=true
+                fi
                 ;;
             esac
           done < <(git diff --no-renames --name-only -z "$BASE" "$SHA")
 
           emit "$publish" "RESULT: changed=$publish"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.changes.outputs.changed == 'true'
         with:
           node-version: 24
@@ -391,12 +424,12 @@ jobs:
           echo "published=$V" >> "$GITHUB_OUTPUT"
           git tag "v$V"
           git push origin "v$V"
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         if: steps.changes.outputs.changed == 'true' && steps.channel.outputs.tag == 'latest'
         with:
           tag_name: v${{ steps.tag.outputs.published }}
           generate_release_notes: true
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         if: steps.changes.outputs.changed == 'true' && github.ref_type == 'tag'
         with:
           tag_name: ${{ github.ref_name }}
@@ -424,8 +457,8 @@ jobs:
       id-token: write # trusted publishing (OIDC)
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: npm
@@ -461,7 +494,7 @@ jobs:
           done
           exit 1
       - name: Comment version on PR
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PRERELEASE_VERSION: ${{ steps.version.outputs.version }}
         with:
