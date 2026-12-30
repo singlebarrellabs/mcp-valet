@@ -64,6 +64,8 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
@@ -140,6 +142,17 @@ jobs:
             echo "::notice::force push: publishing skipped (the next ordinary push to this branch will publish)"
             emit false "force push: no publish"
             exit 0
+          fi
+
+          # A rerun of an older push must not publish that checkout as a newer
+          # version after a later commit reached main.
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "branch" ]; then
+            REMOTE_MAIN="$(git ls-remote origin refs/heads/main | cut -f1 | head -n1)"
+            if [ "$REMOTE_MAIN" != "$SHA" ]; then
+              echo "::notice::stale run: main is at ${REMOTE_MAIN}, this run is ${SHA}; skipping publish"
+              emit false "stale run: no publish"
+              exit 0
+            fi
           fi
 
           # Only plain `vX.Y.Z` tags count as release baselines. `git describe` is
@@ -302,7 +315,7 @@ jobs:
             fi
             CUR=$(npm pkg get version | tr -d '"')
             if [ "$CUR" != "$TAG_VERSION" ]; then
-              npm version "$TAG_VERSION" --no-git-tag-version --no-commit-hooks
+              npm version "$TAG_VERSION" --no-git-tag-version --no-commit-hooks --ignore-scripts
             fi
             echo "tag=beta" >> "$GITHUB_OUTPUT"
           elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
@@ -314,12 +327,12 @@ jobs:
               NEXT_BASE=$(printf '%s\n' "$CUR" "$LAST_BASE" | sort -V | tail -1)
               if [ "$NEXT_BASE" = "$LAST_BASE" ] && [ "$NEXT_BASE" != "$CUR" ]; then
                 N="${LAST_BETA##*-beta.}"
-                npm version "${NEXT_BASE}-beta.$((N + 1))" --no-git-tag-version --no-commit-hooks
+                npm version "${NEXT_BASE}-beta.$((N + 1))" --no-git-tag-version --no-commit-hooks --ignore-scripts
               else
-                npm version prerelease --preid=beta --no-git-tag-version --no-commit-hooks
+                npm version prerelease --preid=beta --no-git-tag-version --no-commit-hooks --ignore-scripts
               fi
             else
-              npm version prerelease --preid=beta --no-git-tag-version --no-commit-hooks
+              npm version prerelease --preid=beta --no-git-tag-version --no-commit-hooks --ignore-scripts
             fi
             echo "tag=beta" >> "$GITHUB_OUTPUT"
           else
@@ -351,9 +364,23 @@ jobs:
             # rather than trusted to sort correctly. `git tag` has no
             # --exclude, so this is a filter, not a flag.
             LAST_TAG=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n1 || true)
-            LAST_REG=$(npm view mcp-valet@latest version 2>/dev/null || true)
-            if [ -z "$LAST_REG" ]; then
-              echo "::warning::could not read the registry's latest version; deriving from tags only"
+            set +e
+            REG_OUT=$(npm view mcp-valet@latest version --prefer-online 2>&1)
+            REG_RC=$?
+            set -e
+            if [ "$REG_RC" -eq 0 ]; then
+              LAST_REG=$(printf '%s\n' "$REG_OUT" | tr -d '"' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+' | tail -n1 || true)
+              if [ -z "$LAST_REG" ]; then
+                echo "::error::registry returned an empty latest version" >&2
+                exit 1
+              fi
+            elif grep -qE 'E404|404 Not Found' <<< "$REG_OUT"; then
+              LAST_REG=""
+              echo "No published latest version; deriving from tags only"
+            else
+              echo "$REG_OUT" >&2
+              echo "::error::could not read the registry latest version; refusing to publish" >&2
+              exit 1
             fi
             LAST=$(printf '%s\n%s\n' "$LAST_TAG" "$LAST_REG" | sed '/^$/d' | sort -V | tail -n1)
             CUR=$(npm pkg get version | tr -d '"')
@@ -363,9 +390,9 @@ jobs:
               # bump patch; npm errors on "Version not changed" if the align
               # target equals the current version
               if [ "$CUR" != "$LAST" ]; then
-                npm version "$LAST" --no-git-tag-version --no-commit-hooks
+                npm version "$LAST" --no-git-tag-version --no-commit-hooks --ignore-scripts
               fi
-              npm version patch --no-git-tag-version --no-commit-hooks
+              npm version patch --no-git-tag-version --no-commit-hooks --ignore-scripts
             else
               # tree version ahead (intentional minor/major bump) -> as-is
               :
@@ -376,39 +403,97 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: 'echo "Derived target: $(npm pkg get version) to tag ${{ steps.channel.outputs.tag }} (a version conflict bumps the patch and republishes)"'
       - name: Publish (bump on version conflict, retry transient)
+        id: publish
         if: steps.changes.outputs.changed == 'true'
         timeout-minutes: 5
+        env:
+          TAG: ${{ steps.channel.outputs.tag }}
         run: |
           # A version conflict cannot be retried as-is: npm keeps rejecting the
           # same version. On the `latest` channel a conflict means the registry
-          # is ahead of the derived baseline (CDN lag, or a publish from a
-          # parallel run), so bump a patch and try again — the tag pushed below
-          # is read from package.json, so it follows the bump. Every other
-          # failure is retried as a transient network/registry error. The beta
-          # channels derive unique versions, so a conflict there is a re-run
-          # and still fails fast.
+          # is ahead of the derived baseline (CDN lag, or a publish that already
+          # landed), so bump a patch and try again; the tag pushed below is
+          # read from package.json, so it follows the bump. Every other failure
+          # is retried as a transient
+          # network/registry error. The beta channels derive unique versions,
+          # so a conflict there is a re-run and still fails fast.
           #
           # npm prints "Cannot publish over ..." and "npm error code E409"; the
           # match is case-insensitive on purpose.
+          tag="$TAG"
+
+          if [ "$tag" = "latest" ]; then
+            set +e
+            HEAD_OUT=$(npm view mcp-valet@latest gitHead --prefer-online 2>&1)
+            HEAD_RC=$?
+            set -e
+            if [ "$HEAD_RC" -eq 0 ]; then
+              head=$(printf '%s\n' "$HEAD_OUT" | tr -d '"' | grep -E '^[0-9a-f]{40}$' | tail -n1 || true)
+            elif grep -qE 'E404|404 Not Found' <<< "$HEAD_OUT"; then
+              head=""
+            else
+              echo "$HEAD_OUT" >&2
+              echo "::error::could not read the registry latest gitHead; refusing to publish" >&2
+              exit 1
+            fi
+            if [ -n "$head" ] && [ "$head" = "$GITHUB_SHA" ]; then
+              V="$(npm view mcp-valet@latest version --prefer-online 2>/dev/null || true)"
+              if [[ ! "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "::error::registry latest version is not a plain X.Y.Z version" >&2
+                exit 1
+              fi
+              echo "Already published as $V ($GITHUB_SHA); nothing to publish."
+              echo "version=$V" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
           bumps=0
           attempts=0
           while [ "$attempts" -lt 5 ]; do
             attempts=$((attempts + 1))
-            if OUT=$(npm publish --tag ${{ steps.channel.outputs.tag }} --provenance --access public 2>&1); then
+            if OUT=$(npm publish --tag "$tag" --provenance --access public --ignore-scripts 2>&1); then
               echo "$OUT"
-              echo "Published $(npm pkg get version | tr -d '"')"
+              V="$(npm pkg get version | tr -d '"')"
+              echo "Published $V"
+              echo "version=$V" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             if grep -qiE "cannot publish over|previously published|previously staged|npm error code E409" <<< "$OUT"; then
-              if [ "${{ steps.channel.outputs.tag }}" = "latest" ] && [ "$bumps" -lt 2 ]; then
+              if [ "$tag" = "latest" ]; then
+                set +e
+                HEAD_OUT=$(npm view mcp-valet@latest gitHead --prefer-online 2>&1)
+                HEAD_RC=$?
+                set -e
+                if [ "$HEAD_RC" -eq 0 ]; then
+                  head=$(printf '%s\n' "$HEAD_OUT" | tr -d '"' | grep -E '^[0-9a-f]{40}$' | tail -n1 || true)
+                elif grep -qE 'E404|404 Not Found' <<< "$HEAD_OUT"; then
+                  head=""
+                else
+                  echo "$HEAD_OUT" >&2
+                  echo "::error::could not read the registry latest gitHead; refusing to retry" >&2
+                  exit 1
+                fi
+                if [ -n "$head" ] && [ "$head" = "$GITHUB_SHA" ]; then
+                  V="$(npm view mcp-valet@latest version --prefer-online 2>/dev/null || true)"
+                  if [[ ! "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    echo "::error::registry latest version is not a plain X.Y.Z version" >&2
+                    exit 1
+                  fi
+                  echo "Already published as $V ($GITHUB_SHA); nothing to publish."
+                  echo "version=$V" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+              fi
+              if [ "$tag" = "latest" ] && [ "$bumps" -lt 2 ]; then
                 bumps=$((bumps + 1))
                 echo "$OUT" >&2
-                echo "Version conflict — bumping patch and retrying ($bumps/2)" >&2
-                npm version patch --no-git-tag-version --no-commit-hooks
+                echo "Version conflict: bumping patch and retrying ($bumps/2)" >&2
+                npm version patch --no-git-tag-version --no-commit-hooks --ignore-scripts
                 continue
               fi
               echo "$OUT" >&2
-              echo "Version conflict — not retrying" >&2
+              echo "Version conflict: not retrying" >&2
               exit 1
             fi
             echo "$OUT"
@@ -419,8 +504,19 @@ jobs:
       - name: Push tag (stable only)
         id: tag
         if: steps.changes.outputs.changed == 'true' && steps.channel.outputs.tag == 'latest'
+        env:
+          PUBLISHED_VERSION: ${{ steps.publish.outputs.version }}
         run: |
-          V=$(npm pkg get version | tr -d '"')
+          V="$PUBLISHED_VERSION"
+          if [ -z "$V" ]; then
+            echo "::error::publish step reported no version" >&2
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$V")" ]; then
+            echo "Tag v$V already exists; nothing to tag."
+            echo "published=$V" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "published=$V" >> "$GITHUB_OUTPUT"
           git tag "v$V"
           git push origin "v$V"
@@ -458,6 +554,8 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
@@ -477,12 +575,12 @@ jobs:
       - name: Set version (no git change)
         env:
           PRERELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: npm version "$PRERELEASE_VERSION" --no-git-tag-version --no-commit-hooks
+        run: npm version "$PRERELEASE_VERSION" --no-git-tag-version --no-commit-hooks --ignore-scripts
       - name: Publish beta prerelease
         timeout-minutes: 5
         run: |
           for i in $(seq 1 3); do
-            OUT=$(npm publish --tag beta --provenance --access public 2>&1) && { echo "$OUT"; exit 0; }
+            OUT=$(npm publish --tag beta --provenance --access public --ignore-scripts 2>&1) && { echo "$OUT"; exit 0; }
             if grep -qiE "cannot publish over|previously published|previously staged|npm error code E409" <<< "$OUT"; then
               echo "$OUT" >&2
               echo "Version conflict (workflow re-run) — deduped" >&2
